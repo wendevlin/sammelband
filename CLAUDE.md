@@ -140,10 +140,12 @@ where `.env`, the dev SQLite file, `uploads/` and `dist/` live.
   per request), a job queue converts them one at a time (re-queued at startup) and
   replaces the upload; `file_size` counts poster plus whatever video file is on disk.
   Videos are served with HTTP ranges (`lib/range.ts`), on public links too.
-  Trimming (`video.service.trimVideo`, `editor/video-trim-dialog.svelte`) works like a
-  photo edit: a new video row (made by the same job queue from the original) becomes
-  `image_file_id`, the original `source_image_file_id`, `{start_ms, end_ms}` the `edit`;
-  `DELETE /api/photos/:id/edit` resets it. A PDF of an
+  Trimming (`video.service.trimVideo`, `editor/video-trim-dialog.svelte`) replaces the
+  video to save space: a new video row (cut by the same job queue) becomes
+  `image_file_id`, with the original as `source_image_file_id` and `{start_ms, end_ms}`
+  as `edit` only until it is cut; then the original is deleted unless another photo
+  shows it (`imageService.forgetOriginals`). If cutting fails, the photo shows the
+  original again (`restoreOriginals`). A PDF of an
   album with videos prints QR codes to a `videos_only` share link that belongs to the
   export (`share_links.export_id`): it can't be deleted on its own, and deleting the
   PDF deletes it or keeps it as an ordinary link (`label`). The album link option

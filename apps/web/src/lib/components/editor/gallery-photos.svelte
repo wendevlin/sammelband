@@ -367,8 +367,7 @@ $effect(() => () => {
               <Pencil class="size-4" />
             </button>
           {/if}
-          {#if p.kind === "video" && (p.video_status === "ready" || p.trim)}
-            <!-- Trim (also while a trim is being cut: from the original), and the thumbnail. -->
+          {#if p.kind === "video" && p.video_status === "ready"}
             <div class="absolute top-1.5 left-1.5 flex gap-1.5">
               <button
                 type="button"
@@ -382,20 +381,18 @@ $effect(() => () => {
               >
                 <Scissors class="size-4" />
               </button>
-              {#if p.video_status === "ready"}
-                <button
-                  type="button"
-                  class="relative flex size-8 items-center justify-center rounded-full bg-black/55 text-white shadow transition-opacity group-hover:opacity-100 after:absolute after:-inset-1.5 hover:bg-black/75 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(hover:hover)_and_(pointer:fine)]:size-7 [@media(hover:hover)_and_(pointer:fine)]:opacity-0"
-                  aria-label={m.video_poster_title()}
-                  title={m.video_poster_title()}
-                  onclick={() => {
-                    posterTarget = p;
-                    posterOpen = true;
-                  }}
-                >
-                  <ImagePlay class="size-4" />
-                </button>
-              {/if}
+              <button
+                type="button"
+                class="relative flex size-8 items-center justify-center rounded-full bg-black/55 text-white shadow transition-opacity group-hover:opacity-100 after:absolute after:-inset-1.5 hover:bg-black/75 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(hover:hover)_and_(pointer:fine)]:size-7 [@media(hover:hover)_and_(pointer:fine)]:opacity-0"
+                aria-label={m.video_poster_title()}
+                title={m.video_poster_title()}
+                onclick={() => {
+                  posterTarget = p;
+                  posterOpen = true;
+                }}
+              >
+                <ImagePlay class="size-4" />
+              </button>
             </div>
           {/if}
         </div>

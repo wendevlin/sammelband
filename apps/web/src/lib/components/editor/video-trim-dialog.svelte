@@ -3,8 +3,9 @@ import Pause from "@lucide/svelte/icons/pause";
 import Play from "@lucide/svelte/icons/play";
 import Undo2 from "@lucide/svelte/icons/undo-2";
 import type { Photo, VideoTrim } from "@sammelband/shared";
-import { del, post } from "#lib/api.ts";
+import { post } from "#lib/api.ts";
 import { attempt } from "#lib/attempt.ts";
+import ConfirmDialog from "#lib/components/dialogs/confirm-dialog.svelte";
 import { Button } from "#lib/components/ui/button/index.ts";
 import * as Dialog from "#lib/components/ui/dialog/index.ts";
 import { imageUrls } from "#lib/images.ts";
@@ -13,9 +14,9 @@ import { cn } from "#lib/utils.ts";
 import { formatCut, keepsAll, moveCut } from "#lib/video-trim.ts";
 
 /**
- * Trim a video: move its start and end. Always on the original, so trimming
- * again loses nothing; the server cuts the part kept as a new video and keeps
- * the original with it (video.service.ts `trimVideo`).
+ * Trim a video: move its start and end. Saving replaces the video with the
+ * part kept, the rest is deleted to save space (video.service.ts
+ * `trimVideo`), so it asks first.
  */
 let { open = $bindable(false), photo }: { open?: boolean; photo: Photo | null } = $props();
 
@@ -23,22 +24,19 @@ const urls = imageUrls();
 let video = $state<HTMLVideoElement | null>(null);
 let track = $state<HTMLDivElement | null>(null);
 let paused = $state(true);
-/** Where the video is, in ms of the original. */
+/** Where the video is, in ms. */
 let at = $state(0);
 let cut = $state<VideoTrim>({ start_ms: 0, end_ms: 0 });
-let busy = $state(false);
+let confirmOpen = $state(false);
 
-const duration = $derived(Number(photo?.source_duration_ms ?? photo?.duration_ms ?? 0));
-const playable = $derived(photo?.source_video_filename ?? photo?.video_filename ?? null);
+const duration = $derived(Number(photo?.duration_ms ?? 0));
+const playable = $derived(photo?.video_filename ?? null);
 
-// Start from the stored trim each time the dialog opens.
+// Start with all of it each time the dialog opens.
 $effect(() => {
   if (!open || !photo) return;
-  const current = photo;
-  const length = Number(current.source_duration_ms ?? current.duration_ms ?? 0);
-  const stored = current.trim ? { ...current.trim } : { start_ms: 0, end_ms: length };
-  cut = stored;
-  at = stored.start_ms;
+  cut = { start_ms: 0, end_ms: Number(photo.duration_ms ?? 0) };
+  at = 0;
   paused = true;
 });
 
@@ -132,23 +130,10 @@ function nudge(e: KeyboardEvent, side: "start" | "end") {
   setCut(side, to);
 }
 
-async function save() {
+async function trimNow() {
   if (!photo) return;
-  const target = photo;
-  const before = target.trim;
-  const unchanged = before
-    ? before.start_ms === cut.start_ms && before.end_ms === cut.end_ms
-    : keepsAll(cut, duration);
-  if (unchanged) {
-    open = false;
-    return;
-  }
-  video?.pause();
-  busy = true;
-  const ok = keepsAll(cut, duration)
-    ? await attempt(() => del(`/photos/${target.id}/edit`), m.video_trim_reset_saved())
-    : await attempt(() => post(`/photos/${target.id}/trim`, cut), m.video_trim_saved());
-  busy = false;
+  const id = photo.id;
+  const ok = await attempt(() => post(`/photos/${id}/trim`, cut), m.video_trim_saved());
   if (ok) open = false;
 }
 
@@ -276,9 +261,26 @@ const handle =
 
     <Dialog.Footer>
       <Button variant="outline" onclick={() => (open = false)}>{m.common_cancel()}</Button>
-      <Button onclick={save} disabled={busy || !playable}>
-        {busy ? m.photo_edit_saving() : m.common_save()}
+      <Button
+        disabled={!playable || keepsAll(cut, duration)}
+        onclick={() => {
+          video?.pause();
+          confirmOpen = true;
+        }}
+      >
+        {m.common_save()}
       </Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>
+
+<ConfirmDialog
+  bind:open={confirmOpen}
+  title={m.video_trim_confirm()}
+  description={m.video_trim_confirm_description({
+    start: formatCut(cut.start_ms),
+    end: formatCut(cut.end_ms),
+  })}
+  confirmLabel={m.video_trim_confirm_action()}
+  onconfirm={trimNow}
+/>

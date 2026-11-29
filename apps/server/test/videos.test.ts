@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,6 +12,7 @@ import {
   videosDir,
 } from "../src/lib/storage-paths";
 import { currentTenantId, runInTenant } from "../src/lib/tenant-context";
+import * as videoLib from "../src/lib/video";
 import { probe } from "../src/lib/video";
 import * as albumService from "../src/services/album.service";
 import * as exportService from "../src/services/export.service";
@@ -395,7 +396,7 @@ describe("videos", () => {
   );
 
   test(
-    "trimming keeps a part as a new video, from the original, and can be undone",
+    "trimming replaces a video with the part kept, and deletes the rest",
     inTenant(async () => {
       const { user, album: created, section } = await album();
       const { photo, imageFile: original } = await videoService.uploadVideo(
@@ -413,14 +414,7 @@ describe("videos", () => {
 
       const trimmed = await videoService.trimVideo(photo.id, 1000, 3000);
       // At once: the poster of the part kept, while the video is cut.
-      expect(trimmed).toMatchObject({
-        kind: "video",
-        video_status: "processing",
-        trim: { start_ms: 1000, end_ms: 3000 },
-        source_video_filename: source.video_filename,
-        source_duration_ms: Number(source.duration_ms),
-        edit: null,
-      });
+      expect(trimmed).toMatchObject({ kind: "video", video_status: "processing", edit: null });
       expect(trimmed.image_file_id).not.toBe(original.id);
       expect(Number(trimmed.duration_ms)).toBe(2000);
       // The original's poster (at 1 s) is in the part kept: the same frame.
@@ -428,49 +422,102 @@ describe("videos", () => {
 
       await videoService.videosIdle();
       const cut = await shown();
-      expect(cut.video_status).toBe("ready");
+      expect(cut).toMatchObject({ video_status: "ready", source_filename: null });
       const info = await probe(videoPath(cut.video_filename ?? ""));
       expect(info?.durationMs).toBeGreaterThan(1900);
       expect(info?.durationMs).toBeLessThan(2150);
       expect(info).toMatchObject({ codec: "h264", audio: "aac" });
-      // Both are kept and counted: the original to trim again from.
+      // The original is gone: only the part kept is stored and counted.
+      expect(
+        await db.selectFrom("image_files").select("id").where("id", "=", original.id).execute(),
+      ).toEqual([]);
+      expect(existsSync(originalPath(source.filename))).toBe(false);
+      expect(videoFiles()).toEqual([cut.video_filename ?? ""]);
       const cutRow = await fileRow(cut.image_file_id);
       expect(Number(cutRow.file_size)).toBe(
         Bun.file(videoPath(cutRow.video_filename ?? "")).size +
           Bun.file(originalPath(cutRow.filename)).size,
       );
-      expect(await used()).toBe(Number(source.file_size) + Number(cutRow.file_size));
+      expect(await used()).toBe(Number(cutRow.file_size));
       expect((await albumService.getAlbum(created.id))?.cover_filename).toBe(cut.filename);
 
-      // The same part again: nothing to do.
-      expect((await videoService.trimVideo(photo.id, 1000, 3000)).image_file_id).toBe(
-        cut.image_file_id,
-      );
+      // All of it: nothing to do.
+      const all = await videoService.trimVideo(photo.id, 0, Number(cutRow.duration_ms));
+      expect(all.image_file_id).toBe(cut.image_file_id);
 
-      // Again, from the original: the first trim is gone.
-      const again = await videoService.trimVideo(photo.id, 200, 1200);
-      expect(again.trim).toEqual({ start_ms: 200, end_ms: 1200 });
+      // Trimming again cuts the trimmed video.
+      await videoService.trimVideo(photo.id, 500, 1500);
       await videoService.videosIdle();
-      expect((await shown()).video_status).toBe("ready");
-      expect(videoFiles().sort()).toEqual(
-        [source.video_filename ?? "", (await shown()).video_filename ?? ""].sort(),
-      );
+      const again = await shown();
+      expect(Number(again.duration_ms)).toBe(1000);
+      expect(videoFiles()).toEqual([again.video_filename ?? ""]);
 
-      // Keeping all of it shows the original again, and frees the rest.
-      const whole = await videoService.trimVideo(photo.id, 0, Number(source.duration_ms));
-      expect(whole).toMatchObject({
-        image_file_id: original.id,
-        trim: null,
-        source_video_filename: null,
-      });
-      expect(videoFiles()).toEqual([source.video_filename ?? ""]);
-      expect(await used()).toBe(Number(source.file_size));
-
-      await expect(videoService.trimVideo(photo.id, 1000, 1200)).rejects.toThrow(
+      await expect(videoService.trimVideo(photo.id, 100, 300)).rejects.toThrow(
         "at least half a second",
       );
       const { photo: still } = await imageService.uploadPhoto(png(), section.id, user.id);
       await expect(videoService.trimVideo(still.id, 0, 500)).rejects.toThrow("not a video");
+    }),
+  );
+
+  test(
+    "the same video in another album keeps its whole length",
+    inTenant(async () => {
+      const first = await album("One");
+      const second = await album("Two");
+      const bytes = await testVideo({ seconds: 3, hue: 150 });
+      const { photo: a, imageFile } = await videoService.uploadVideo(
+        streamOf(bytes),
+        first.section.id,
+        first.user.id,
+      );
+      const { photo: b } = await videoService.uploadVideo(
+        streamOf(bytes),
+        second.section.id,
+        second.user.id,
+      );
+      await videoService.videosIdle();
+      await videoService.trimVideo(a.id, 0, 1000);
+      await videoService.videosIdle();
+      const [trimmed, whole] = await imageService
+        .photosWithImage({ ids: [a.id, b.id] })
+        .then((rows) => [rows.find((p) => p.id === a.id), rows.find((p) => p.id === b.id)]);
+      expect(Number(trimmed?.duration_ms)).toBe(1000);
+      expect(whole?.image_file_id).toBe(imageFile.id);
+      expect(videoFiles().sort()).toEqual(
+        [trimmed?.video_filename ?? "", whole?.video_filename ?? ""].sort(),
+      );
+    }),
+  );
+
+  test(
+    "if cutting fails, the photo shows its original again",
+    inTenant(async () => {
+      const { user, section } = await album();
+      const { photo, imageFile } = await videoService.uploadVideo(
+        streamOf(await testVideo({ seconds: 3, hue: 210 })),
+        section.id,
+        user.id,
+      );
+      await videoService.videosIdle();
+      const before = await used();
+      const failing = spyOn(videoLib, "trim").mockImplementation(async () => {
+        throw new Error("ffmpeg broke");
+      });
+      const quiet = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        await videoService.trimVideo(photo.id, 500, 2000);
+        await videoService.videosIdle();
+      } finally {
+        failing.mockRestore();
+        quiet.mockRestore();
+      }
+      const [back] = await imageService.photosWithImage({ ids: [photo.id] });
+      expect(back).toMatchObject({ image_file_id: imageFile.id, video_status: "ready" });
+      expect(await used()).toBe(before);
+      expect(
+        await db.selectFrom("image_files").select("id").where("kind", "=", "video").execute(),
+      ).toEqual([{ id: imageFile.id }]);
     }),
   );
 
@@ -666,29 +713,6 @@ describe("videos in PDFs and public links", () => {
     await expect(
       publicService.video(access, other?.video_filename ?? "", undefined),
     ).rejects.toThrow("not found");
-  });
-
-  test("a trimmed video's original is not on public links", async () => {
-    const { as, user, trip, clip } = await setup();
-    const trimmed = await as(async () => {
-      await videoService.trimVideo(clip.id, 100, 900);
-      await videoService.videosIdle();
-      const [p] = await imageService.photosWithImage({ ids: [clip.id] });
-      return p;
-    });
-    const link = await as(() => shareService.createShare({ albumId: trip.id }, {}, user.id));
-    const access = await open(tokenOf(link.url));
-    const view = await publicService.view(access, {});
-    if (view.status !== "ok" || view.kind !== "album") throw new Error("expected the album");
-    const shared = view.photos.find((p) => p.id === clip.id);
-    expect(shared?.video_filename).toBe(trimmed?.video_filename);
-    expect(shared).not.toHaveProperty("source_video_filename");
-    expect(
-      (await publicService.video(access, trimmed?.video_filename ?? "", undefined)).status,
-    ).toBe(200);
-    await expect(publicService.video(access, clip.video_filename ?? "", undefined)).rejects.toThrow(
-      "not found",
-    );
   });
 
   test("deleting the PDF deletes its video link, or keeps it if asked", async () => {

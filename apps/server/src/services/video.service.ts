@@ -34,10 +34,12 @@ import { currentTenant, releaseStorage, reserveStorage } from "./tenant.service"
 // quota counts what is on disk: the upload, later the converted file, plus
 // the poster.
 //
-// Trimming keeps a part of a video as a new one, made from the original like
-// a photo edit (image.service.ts): the photo shows the trimmed file and keeps
-// the original as `source_image_file_id`, with the part kept as `edit`. The
-// same job queue cuts it.
+// Trimming replaces a video with a part of it, to save space: nothing of the
+// rest is kept. The same job queue cuts it into a new file; until then the
+// photo shows the new file (in processing) and keeps the original as
+// `source_image_file_id`, with the part to keep as `edit`. Once cut, the
+// original is deleted (unless another photo shows it); if cutting fails, the
+// photo shows the original again.
 
 const MB = 1024 * 1024;
 
@@ -393,6 +395,7 @@ async function convertVideo(id: string): Promise<void> {
     }
     if (upload) rmSync(upload, { force: true });
     if (size < uploadSize) await releaseStorage(uploadSize - size);
+    if (!upload) await imageService.forgetOriginals(id);
   } catch (err) {
     rmSync(part, { force: true });
     const result = await tdb()
@@ -410,6 +413,7 @@ async function convertVideo(id: string): Promise<void> {
     console.error("[video] conversion failed", { id, err });
     if (upload) rmSync(upload, { force: true });
     await releaseStorage(uploadSize);
+    if (!upload) await imageService.restoreOriginals(id);
   }
   await imageService.imageFileChanged(id);
   emit({ topic: topics.storageStats(), kind: "updated" });
@@ -532,10 +536,9 @@ const MIN_TRIM_MS = 500;
 const TRIM_SLACK_MS = 50;
 
 /**
- * Keep only `startMs` to `endMs` (of the original) of a video. The trimmed
- * video is made in the background; until then the photo shows its poster as
- * "processing". Trimming again starts from the original, and keeping all of
- * it shows the original again.
+ * Keep only `startMs` to `endMs` of a video; the rest is deleted for good once
+ * it is cut, in the background. Until then the photo shows the new poster as
+ * "processing"; trimming again meanwhile starts from the original again.
  */
 export async function trimVideo(
   photoId: string,
@@ -551,6 +554,7 @@ export async function trimVideo(
   const duration = Number(source.duration_ms ?? 0);
   const start = Math.max(0, Math.round(startMs));
   const end = Math.min(duration, Math.round(endMs));
+  // All of it: nothing to cut (or to cut any more, if a trim is waiting).
   if (start <= TRIM_SLACK_MS && end >= duration - TRIM_SLACK_MS) {
     return imageService.resetPhoto(photoId);
   }
