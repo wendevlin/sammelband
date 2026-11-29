@@ -3,6 +3,7 @@ import Expand from "@lucide/svelte/icons/expand";
 import ImagePlay from "@lucide/svelte/icons/image-play";
 import ImagePlus from "@lucide/svelte/icons/image-plus";
 import Pencil from "@lucide/svelte/icons/pencil";
+import Scissors from "@lucide/svelte/icons/scissors";
 import Upload from "@lucide/svelte/icons/upload";
 import X from "@lucide/svelte/icons/x";
 import type { Photo, SourceAccount } from "@sammelband/shared";
@@ -34,6 +35,7 @@ import PosterDialog from "./poster-dialog.svelte";
 import SourcePicker from "./source-picker.svelte";
 import { touchDrag } from "./touch-drag";
 import VideoStatusDialog from "./video-status-dialog.svelte";
+import VideoTrimDialog from "./video-trim-dialog.svelte";
 
 /**
  * Photo manager for one section: upload, caption, reorder, delete, view full
@@ -65,6 +67,8 @@ let uploading = $state(0);
 let videoProgress = $state<number | null>(null);
 let posterTarget = $state<Photo | null>(null);
 let posterOpen = $state(false);
+let trimTarget = $state<Photo | null>(null);
+let trimOpen = $state(false);
 let editTarget = $state<Photo | null>(null);
 let editOpen = $state(false);
 let statusTarget = $state<Photo | null>(null);
@@ -363,19 +367,36 @@ $effect(() => () => {
               <Pencil class="size-4" />
             </button>
           {/if}
-          {#if p.kind === "video" && p.video_status === "ready"}
-            <button
-              type="button"
-              class="absolute top-1.5 left-1.5 flex size-8 items-center justify-center rounded-full bg-black/55 text-white shadow transition-opacity group-hover:opacity-100 after:absolute after:-inset-1.5 hover:bg-black/75 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(hover:hover)_and_(pointer:fine)]:size-7 [@media(hover:hover)_and_(pointer:fine)]:opacity-0"
-              aria-label={m.video_poster_title()}
-              title={m.video_poster_title()}
-              onclick={() => {
-                posterTarget = p;
-                posterOpen = true;
-              }}
-            >
-              <ImagePlay class="size-4" />
-            </button>
+          {#if p.kind === "video" && (p.video_status === "ready" || p.trim)}
+            <!-- Trim (also while a trim is being cut: from the original), and the thumbnail. -->
+            <div class="absolute top-1.5 left-1.5 flex gap-1.5">
+              <button
+                type="button"
+                class="relative flex size-8 items-center justify-center rounded-full bg-black/55 text-white shadow transition-opacity group-hover:opacity-100 after:absolute after:-inset-1.5 hover:bg-black/75 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(hover:hover)_and_(pointer:fine)]:size-7 [@media(hover:hover)_and_(pointer:fine)]:opacity-0"
+                aria-label={m.video_trim()}
+                title={m.video_trim()}
+                onclick={() => {
+                  trimTarget = p;
+                  trimOpen = true;
+                }}
+              >
+                <Scissors class="size-4" />
+              </button>
+              {#if p.video_status === "ready"}
+                <button
+                  type="button"
+                  class="relative flex size-8 items-center justify-center rounded-full bg-black/55 text-white shadow transition-opacity group-hover:opacity-100 after:absolute after:-inset-1.5 hover:bg-black/75 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none [@media(hover:hover)_and_(pointer:fine)]:size-7 [@media(hover:hover)_and_(pointer:fine)]:opacity-0"
+                  aria-label={m.video_poster_title()}
+                  title={m.video_poster_title()}
+                  onclick={() => {
+                    posterTarget = p;
+                    posterOpen = true;
+                  }}
+                >
+                  <ImagePlay class="size-4" />
+                </button>
+              {/if}
+            </div>
           {/if}
         </div>
         <Input
@@ -493,6 +514,7 @@ $effect(() => () => {
 />
 
 <PosterDialog bind:open={posterOpen} photo={posterTarget} />
+<VideoTrimDialog bind:open={trimOpen} photo={trimTarget} />
 <PhotoEditDialog bind:open={editOpen} photo={editTarget} />
 <VideoStatusDialog bind:open={statusOpen} photo={statusTarget} />
 

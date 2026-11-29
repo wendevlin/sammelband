@@ -1,5 +1,5 @@
 import { mkdirSync, rmSync } from "node:fs";
-import type { PhotoEdit } from "@sammelband/shared";
+import type { PhotoEdit, VideoTrim } from "@sammelband/shared";
 import type { Transaction } from "kysely";
 import { z } from "zod";
 import { config, SRCSET_WIDTHS } from "../config";
@@ -85,6 +85,8 @@ export async function photosWithImage(filter: {
     .selectAll("p")
     .select([
       "s.filename as source_filename",
+      "s.video_filename as source_video_filename",
+      "s.duration_ms as source_duration_ms",
       "i.filename",
       "i.width",
       "i.height",
@@ -99,18 +101,35 @@ export async function photosWithImage(filter: {
   if (filter.albumId) q = q.where("p.album_id", "=", filter.albumId);
   if (filter.sectionId) q = q.where("p.section_id", "=", filter.sectionId);
   if (filter.ids) q = q.where("p.id", "in", filter.ids);
-  return (await q.execute()).map((p) => ({ ...p, edit: parseEdit(p.edit) }));
+  return (await q.execute()).map((p) => ({
+    ...p,
+    edit: parseStored(p.edit, editSchema),
+    trim: parseStored(p.edit, trimSchema),
+    source_duration_ms: p.source_duration_ms === null ? null : Number(p.source_duration_ms),
+  }));
 }
 
-/** A stored edit (JSON), or null if there is none or it doesn't parse. */
-function parseEdit(json: string | null): PhotoEdit | null {
+/**
+ * A stored edit (JSON): a photo's turn and crop, or a video's trim. Null if
+ * there is none or it isn't of this kind.
+ */
+function parseStored<T>(json: string | null, schema: z.ZodType<T>): T | null {
   if (!json) return null;
   try {
-    return editSchema.parse(JSON.parse(json));
+    return schema.parse(JSON.parse(json));
   } catch {
     return null;
   }
 }
+
+/** A stored video trim (see video.service.ts `trimVideo`). */
+const trimSchema: z.ZodType<VideoTrim> = z.object({
+  start_ms: z.number().int().min(0),
+  end_ms: z.number().int().min(0),
+});
+
+/** A photo's stored `edit` if it is a video trim, else null. */
+export const parseTrim = (json: string | null) => parseStored(json, trimSchema);
 
 /** A valid edit: a quarter turn, then a crop inside the turned image. */
 export const editSchema = z
@@ -156,7 +175,7 @@ export async function sectionAlbum(sectionId: string): Promise<string> {
   return section.album_id;
 }
 
-async function getPhoto(id: string): Promise<Photo | null> {
+export async function getPhoto(id: string): Promise<Photo | null> {
   return (
     (await tdb().selectFrom("photos").selectAll().where("id", "=", id).executeTakeFirst()) ?? null
   );
@@ -436,11 +455,15 @@ export async function resetPhoto(photoId: string): Promise<PhotoWithImage> {
   return replaceImage(photo, photo.source_image_file_id, null, null);
 }
 
-async function replaceImage(
+/**
+ * Show `imageFileId` in the photo, made from `sourceId` by `edit` (both null:
+ * an original). Also for trimmed videos.
+ */
+export async function replaceImage(
   photo: Photo,
   imageFileId: string,
   sourceId: string | null,
-  edit: PhotoEdit | null,
+  edit: PhotoEdit | VideoTrim | null,
 ): Promise<PhotoWithImage> {
   const unused = await tdb()
     .transaction()

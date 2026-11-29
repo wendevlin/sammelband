@@ -103,6 +103,9 @@ export type PhotoEdit = {
   crop: { x: number; y: number; w: number; h: number };
 };
 
+/** The part of a video that is kept, in ms of the original. */
+export type VideoTrim = { start_ms: number; end_ms: number };
+
 /** What an album item is. Videos are shown like photos, by a still frame (the poster). */
 export type MediaKind = "image" | "video";
 
@@ -138,6 +141,13 @@ export type Photo = {
   /** Edited photos: what was done, and the original it was made from. */
   edit: PhotoEdit | null;
   source_filename: string | null;
+  /**
+   * Trimmed videos: the part kept, and the original it was cut from (played
+   * to trim again). The shown video (`video_filename`) is the trimmed one.
+   */
+  trim: VideoTrim | null;
+  source_video_filename: string | null;
+  source_duration_ms: number | null;
 };
 
 /** GET /api/photos/:id/video: how far a video is with its conversion. */

@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import type { Photo as PhotoWithImage, VideoProgress } from "@sammelband/shared";
+import type { Photo as PhotoWithImage, VideoProgress, VideoTrim } from "@sammelband/shared";
 import { config } from "../config";
 import { db } from "../db/client";
 import type { ImageFile } from "../db/schema";
@@ -12,11 +12,13 @@ import { imageDecoding } from "../lib/semaphore";
 import { originalPath, originalsDir, videoPath, videosDir } from "../lib/storage-paths";
 import { currentTenantId, runInTenant, tdb } from "../lib/tenant-context";
 import {
+  type ConvertWatch,
   convert,
   defaultPosterMs,
   frameAt,
   playableAsIs,
   probe,
+  trim,
   type VideoInfo,
   videoTools,
   videoToolsAvailable,
@@ -31,6 +33,11 @@ import { currentTenant, releaseStorage, reserveStorage } from "./tenant.service"
 // time, and deletes the upload; until then the video is "processing". The
 // quota counts what is on disk: the upload, later the converted file, plus
 // the poster.
+//
+// Trimming keeps a part of a video as a new one, made from the original like
+// a photo edit (image.service.ts): the photo shows the trimmed file and keeps
+// the original as `source_image_file_id`, with the part kept as `edit`. The
+// same job queue cuts it.
 
 const MB = 1024 * 1024;
 
@@ -101,7 +108,17 @@ export async function uploadVideo(
     let imageFile: ImageFile;
     let deduplicated = false;
     try {
-      imageFile = await storeVideoFile(sourcePath, source, size, contentHash, info);
+      const posterMs = defaultPosterMs(info.durationMs);
+      imageFile = await storeVideoFile(
+        await poster(sourcePath, posterMs, info),
+        {
+          content_hash: contentHash,
+          duration_ms: info.durationMs,
+          poster_ms: posterMs,
+          video_source: source,
+        },
+        size,
+      );
       keepSource = true;
     } catch (err) {
       // The same video uploaded at the same moment: the other upload stored it.
@@ -159,17 +176,18 @@ async function poster(path: string, ms: number, info: VideoInfo) {
   });
 }
 
-/** Record a new upload: its poster as the image, the upload until it is converted. */
+type Poster = Awaited<ReturnType<typeof poster>>;
+
+/**
+ * Record a new video in processing: its poster as the image, plus what the
+ * job will turn into the video (an upload of `uploadSize` bytes, or a trim).
+ */
 async function storeVideoFile(
-  sourcePath: string,
-  source: string,
-  size: number,
-  contentHash: string,
-  info: VideoInfo,
+  frame: Poster,
+  row: Pick<ImageFile, "content_hash" | "duration_ms" | "poster_ms" | "video_source">,
+  uploadSize: number,
 ): Promise<ImageFile> {
-  const posterMs = defaultPosterMs(info.durationMs);
-  const frame = await poster(sourcePath, posterMs, info);
-  const total = size + frame.bytes.byteLength;
+  const total = uploadSize + frame.bytes.byteLength;
   await reserveStorage(total);
   const filename = `${Bun.randomUUIDv7()}.bin`;
   const path = originalPath(filename);
@@ -177,9 +195,9 @@ async function storeVideoFile(
     mkdirSync(originalsDir(currentTenantId()), { recursive: true });
     await Bun.write(path, frame.bytes);
     const imageFile: ImageFile = {
+      ...row,
       id: Bun.randomUUIDv7(),
       tenant_id: currentTenantId(),
-      content_hash: contentHash,
       filename,
       width: frame.width,
       height: frame.height,
@@ -187,11 +205,8 @@ async function storeVideoFile(
       placeholder: frame.placeholder,
       created_at: Date.now(),
       kind: "video",
-      duration_ms: info.durationMs,
       video_filename: null,
       video_status: "processing",
-      video_source: source,
-      poster_ms: posterMs,
     };
     await tdb().insertInto("image_files").values(imageFile).execute();
     return imageFile;
@@ -290,21 +305,33 @@ const getFile = async (id: string) =>
   (await tdb().selectFrom("image_files").selectAll().where("id", "=", id).executeTakeFirst()) ??
   null;
 
+/** A trimmed video's original and the part to keep, from the photo that shows it. */
+async function trimOf(id: string): Promise<(VideoTrim & { from: string }) | null> {
+  const row = await tdb()
+    .selectFrom("photos as p")
+    .innerJoin("image_files as s", "s.id", "p.source_image_file_id")
+    .select(["p.edit", "s.video_filename"])
+    .where("p.image_file_id", "=", id)
+    .executeTakeFirst();
+  const cut = imageService.parseTrim(row?.edit ?? null);
+  return cut && row?.video_filename ? { ...cut, from: row.video_filename } : null;
+}
+
+/** Make a video in processing playable: convert its upload, or cut its trim. */
 async function convertVideo(id: string): Promise<void> {
   waiting.delete(id);
   const row = await getFile(id);
-  if (row?.video_status !== "processing" || !row.video_source) return;
-  const sourcePath = videoPath(row.video_source);
-  const sourceSize = statSync(sourcePath, { throwIfNoEntry: false })?.size ?? 0;
+  if (row?.video_status !== "processing") return;
+  // Uploads are counted in the quota until they are converted; a trim has none.
+  const upload = row.video_source ? videoPath(row.video_source) : null;
+  const uploadSize = upload ? (statSync(upload, { throwIfNoEntry: false })?.size ?? 0) : 0;
   const filename = `${Bun.randomUUIDv7()}.mp4`;
   const part = videoPath(`${filename}.part`);
   try {
-    const info = await videoTools.run(() => probe(sourcePath));
-    if (!info) throw fail("unreadable_video");
     const live: Running = {
       id,
-      mode: playableAsIs(info) ? "copy" : "encode",
-      durationMs: info.durationMs,
+      mode: "encode",
+      durationMs: Number(row.duration_ms ?? 0),
       startedAt: Date.now(),
       doneMs: 0,
       speed: null,
@@ -313,10 +340,22 @@ async function convertVideo(id: string): Promise<void> {
       memoryBytes: null,
       cpuSample: null,
     };
+    let work: (watch: ConvertWatch) => Promise<void>;
+    if (upload) {
+      const info = await videoTools.run(() => probe(upload));
+      if (!info) throw fail("unreadable_video");
+      live.mode = playableAsIs(info) ? "copy" : "encode";
+      live.durationMs = info.durationMs;
+      work = (watch) => convert(upload, part, info, watch);
+    } else {
+      const cut = await trimOf(id);
+      if (!cut) throw fail("video_not_found");
+      work = (watch) => trim(videoPath(cut.from), part, cut.start_ms, cut.end_ms, watch);
+    }
     running = live;
     const sampler = setInterval(() => sampleResources(live), SAMPLE_MS);
     try {
-      await convert(sourcePath, part, info, {
+      await work({
         onStart: (pid) => {
           live.pid = pid;
           sampleResources(live);
@@ -332,7 +371,7 @@ async function convertVideo(id: string): Promise<void> {
     }
     const size = statSync(part).size;
     // Converted files are nearly always smaller; a larger one needs the room.
-    if (size > sourceSize) await reserveStorage(size - sourceSize);
+    if (size > uploadSize) await reserveStorage(size - uploadSize);
     renameSync(part, videoPath(filename));
     const result = await tdb()
       .updateTable("image_files")
@@ -341,7 +380,7 @@ async function convertVideo(id: string): Promise<void> {
         video_status: "ready",
         video_source: null,
         // Relative: a new poster may have changed the size meanwhile.
-        file_size: eb("file_size", "+", size - sourceSize),
+        file_size: eb("file_size", "+", size - uploadSize),
       }))
       .where("id", "=", id)
       .where("video_status", "=", "processing")
@@ -349,11 +388,11 @@ async function convertVideo(id: string): Promise<void> {
     if (Number(result.numUpdatedRows) === 0) {
       // Deleted while it was converted: its storage went with the row.
       rmSync(videoPath(filename), { force: true });
-      if (size > sourceSize) await releaseStorage(size - sourceSize);
+      if (size > uploadSize) await releaseStorage(size - uploadSize);
       return;
     }
-    rmSync(sourcePath, { force: true });
-    if (size < sourceSize) await releaseStorage(sourceSize - size);
+    if (upload) rmSync(upload, { force: true });
+    if (size < uploadSize) await releaseStorage(uploadSize - size);
   } catch (err) {
     rmSync(part, { force: true });
     const result = await tdb()
@@ -361,7 +400,7 @@ async function convertVideo(id: string): Promise<void> {
       .set((eb) => ({
         video_status: "failed",
         video_source: null,
-        file_size: eb("file_size", "-", sourceSize),
+        file_size: eb("file_size", "-", uploadSize),
       }))
       .where("id", "=", id)
       .where("video_status", "=", "processing")
@@ -369,8 +408,8 @@ async function convertVideo(id: string): Promise<void> {
     // Deleted meanwhile (its upload with it): nothing went wrong.
     if (Number(result.numUpdatedRows) === 0) return;
     console.error("[video] conversion failed", { id, err });
-    rmSync(sourcePath, { force: true });
-    await releaseStorage(sourceSize);
+    if (upload) rmSync(upload, { force: true });
+    await releaseStorage(uploadSize);
   }
   await imageService.imageFileChanged(id);
   emit({ topic: topics.storageStats(), kind: "updated" });
@@ -483,6 +522,112 @@ export async function setPoster(photoId: string, ms: number): Promise<PhotoWithI
   await imageService.imageFileChanged(file.id);
   const [updated] = await imageService.photosWithImage({ ids: [photoId] });
   return must(updated, "Photo");
+}
+
+// --- Trimming -------------------------------------------------------------------
+
+/** Shortest part of a video that can be kept. */
+const MIN_TRIM_MS = 500;
+/** A cut this close to the start or end counts as none there. */
+const TRIM_SLACK_MS = 50;
+
+/**
+ * Keep only `startMs` to `endMs` (of the original) of a video. The trimmed
+ * video is made in the background; until then the photo shows its poster as
+ * "processing". Trimming again starts from the original, and keeping all of
+ * it shows the original again.
+ */
+export async function trimVideo(
+  photoId: string,
+  startMs: number,
+  endMs: number,
+): Promise<PhotoWithImage> {
+  const photo = await imageService.getPhoto(photoId);
+  if (!photo) throw fail("photo_not_found");
+  const source = must(await getFile(photo.source_image_file_id ?? photo.image_file_id), "Image");
+  if (source.kind !== "video") throw fail("not_a_video");
+  if (source.video_status !== "ready" || !source.video_filename) throw fail("video_not_ready");
+  if (!videoToolsAvailable()) throw fail("videos_unavailable");
+  const duration = Number(source.duration_ms ?? 0);
+  const start = Math.max(0, Math.round(startMs));
+  const end = Math.min(duration, Math.round(endMs));
+  if (start <= TRIM_SLACK_MS && end >= duration - TRIM_SLACK_MS) {
+    return imageService.resetPhoto(photoId);
+  }
+  if (end - start < MIN_TRIM_MS) throw fail("video_trim_too_short");
+  const cut: VideoTrim = { start_ms: start, end_ms: end };
+
+  // The same part of the same video is one file, like the same upload.
+  const contentHash = `trim:${source.id}:${start}-${end}`;
+  const stored = () =>
+    tdb()
+      .selectFrom("image_files")
+      .selectAll()
+      .where("content_hash", "=", contentHash)
+      .executeTakeFirst();
+  let file = await stored();
+  let queue = false;
+  if (!file) {
+    const sourcePath = videoPath(source.video_filename);
+    // Roughly as large as its share of the original: refuse what can't fit.
+    const { quota_bytes, storage_used_bytes } = await currentTenant();
+    const estimate =
+      ((statSync(sourcePath, { throwIfNoEntry: false })?.size ?? 0) * (end - start)) / duration;
+    if (quota_bytes !== null && storage_used_bytes + estimate > quota_bytes) {
+      throw fail("quota_exceeded");
+    }
+    const info = await videoTools.run(() => probe(sourcePath));
+    if (!info) throw fail("unreadable_video");
+    const at = await posterWithin(photo, source, cut);
+    try {
+      file = await storeVideoFile(
+        await poster(sourcePath, at, info),
+        {
+          content_hash: contentHash,
+          duration_ms: end - start,
+          poster_ms: at - start,
+          video_source: null,
+        },
+        0,
+      );
+      queue = true;
+    } catch (err) {
+      // The same trim at the same moment: the other request stored it.
+      file = await stored();
+      if (!file) throw err;
+    }
+  } else if (file.video_status === "failed") {
+    const result = await tdb()
+      .updateTable("image_files")
+      .set({ video_status: "processing" })
+      .where("id", "=", file.id)
+      .where("video_status", "=", "failed")
+      .executeTakeFirst();
+    queue = Number(result.numUpdatedRows) === 1;
+  }
+  const shown = await imageService.replaceImage(photo, file.id, source.id, cut);
+  // Queued once the photo points at it: the job finds its original there.
+  if (queue) enqueue({ tenantId: currentTenantId(), imageFileId: file.id });
+  return shown;
+}
+
+/**
+ * Where in the original the trimmed video's poster is from: the frame shown
+ * now, if it is in the part kept, else a moment into that part.
+ */
+async function posterWithin(
+  photo: { image_file_id: string; source_image_file_id: string | null; edit: string | null },
+  source: ImageFile,
+  cut: VideoTrim,
+): Promise<number> {
+  let shownAt = source.poster_ms === null ? null : Number(source.poster_ms);
+  const before = photo.source_image_file_id ? imageService.parseTrim(photo.edit) : null;
+  if (before) {
+    const current = await getFile(photo.image_file_id);
+    if (current?.poster_ms != null) shownAt = before.start_ms + Number(current.poster_ms);
+  }
+  if (shownAt !== null && shownAt >= cut.start_ms && shownAt < cut.end_ms) return shownAt;
+  return cut.start_ms + defaultPosterMs(cut.end_ms - cut.start_ms);
 }
 
 // --- Playing ------------------------------------------------------------------------
