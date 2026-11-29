@@ -188,9 +188,10 @@ async function storeVideoFile(
   frame: Poster,
   row: Pick<ImageFile, "content_hash" | "duration_ms" | "poster_ms" | "video_source">,
   uploadSize: number,
+  overQuota = false,
 ): Promise<ImageFile> {
   const total = uploadSize + frame.bytes.byteLength;
-  await reserveStorage(total);
+  await reserveStorage(total, { overQuota });
   const filename = `${Bun.randomUUIDv7()}.bin`;
   const path = originalPath(filename);
   try {
@@ -329,6 +330,10 @@ async function convertVideo(id: string): Promise<void> {
   const uploadSize = upload ? (statSync(upload, { throwIfNoEntry: false })?.size ?? 0) : 0;
   const filename = `${Bun.randomUUIDv7()}.mp4`;
   const part = videoPath(`${filename}.part`);
+  /** Reserved for the new file but not yet on the row's `file_size`. */
+  let reserved = 0;
+  /** The row has the new file: from here on, nothing may undo it. */
+  let committed = false;
   try {
     const live: Running = {
       id,
@@ -373,7 +378,11 @@ async function convertVideo(id: string): Promise<void> {
     }
     const size = statSync(part).size;
     // Converted files are nearly always smaller; a larger one needs the room.
-    if (size > uploadSize) await reserveStorage(size - uploadSize);
+    // A trim frees its original once cut (trimVideo checked a shared one).
+    if (size > uploadSize) {
+      await reserveStorage(size - uploadSize, { overQuota: !upload });
+      reserved = size - uploadSize;
+    }
     renameSync(part, videoPath(filename));
     const result = await tdb()
       .updateTable("image_files")
@@ -390,33 +399,66 @@ async function convertVideo(id: string): Promise<void> {
     if (Number(result.numUpdatedRows) === 0) {
       // Deleted while it was converted: its storage went with the row.
       rmSync(videoPath(filename), { force: true });
-      if (size > uploadSize) await releaseStorage(size - uploadSize);
+      await releaseStorage(reserved);
       return;
     }
+    committed = true;
     if (upload) rmSync(upload, { force: true });
     if (size < uploadSize) await releaseStorage(uploadSize - size);
-    if (!upload) await imageService.forgetOriginals(id);
   } catch (err) {
-    rmSync(part, { force: true });
-    const result = await tdb()
-      .updateTable("image_files")
-      .set((eb) => ({
-        video_status: "failed",
-        video_source: null,
-        file_size: eb("file_size", "-", uploadSize),
-      }))
-      .where("id", "=", id)
-      .where("video_status", "=", "processing")
-      .executeTakeFirst();
-    // Deleted meanwhile (its upload with it): nothing went wrong.
-    if (Number(result.numUpdatedRows) === 0) return;
-    console.error("[video] conversion failed", { id, err });
-    if (upload) rmSync(upload, { force: true });
-    await releaseStorage(uploadSize);
-    if (!upload) await imageService.restoreOriginals(id);
+    if (committed) {
+      // Only tidying up the upload failed: the video is fine.
+      console.error("[video] removing the upload failed", { id, err });
+    } else if (!(await failed(id, err, { upload, uploadSize, part, filename, reserved }))) {
+      return;
+    }
+  }
+  if (committed && !upload) {
+    // A trim is cut: its original goes (a failure here only leaves it behind).
+    await imageService
+      .forgetOriginals(id)
+      .catch((err) => console.error("[video] deleting a trimmed original failed", { id, err }));
   }
   await imageService.imageFileChanged(id);
   emit({ topic: topics.storageStats(), kind: "updated" });
+}
+
+/**
+ * Record that a conversion or trim failed and tidy up after it: its files, its
+ * storage, and for a trim the photos go back to their original. False if the
+ * row was deleted meanwhile (nothing went wrong then).
+ */
+async function failed(
+  id: string,
+  err: unknown,
+  job: {
+    upload: string | null;
+    uploadSize: number;
+    part: string;
+    filename: string;
+    reserved: number;
+  },
+): Promise<boolean> {
+  const { upload, uploadSize } = job;
+  rmSync(job.part, { force: true });
+  rmSync(videoPath(job.filename), { force: true });
+  await releaseStorage(job.reserved);
+  const result = await tdb()
+    .updateTable("image_files")
+    .set((eb) => ({
+      video_status: "failed",
+      video_source: null,
+      file_size: eb("file_size", "-", uploadSize),
+    }))
+    .where("id", "=", id)
+    .where("video_status", "=", "processing")
+    .executeTakeFirst();
+  if (Number(result.numUpdatedRows) === 0) return false;
+  console.error("[video] conversion failed", { id, err });
+  if (upload) rmSync(upload, { force: true });
+  await releaseStorage(uploadSize);
+  if (!upload) await imageService.restoreOriginals(id);
+  return true;
 }
 
 /** How far a video is: waiting, being converted (with the resources it takes), or done. */
@@ -561,57 +603,51 @@ export async function trimVideo(
   if (end - start < MIN_TRIM_MS) throw fail("video_trim_too_short");
   const cut: VideoTrim = { start_ms: start, end_ms: end };
 
-  // The same part of the same video is one file, like the same upload.
-  const contentHash = `trim:${source.id}:${start}-${end}`;
-  const stored = () =>
-    tdb()
-      .selectFrom("image_files")
-      .selectAll()
-      .where("content_hash", "=", contentHash)
-      .executeTakeFirst();
-  let file = await stored();
-  let queue = false;
-  if (!file) {
-    const sourcePath = videoPath(source.video_filename);
-    // Roughly as large as its share of the original: refuse what can't fit.
+  const sourcePath = videoPath(source.video_filename);
+  // Once cut, the original's space comes back, so a trim may go over the
+  // quota meanwhile. Unless another photo shows the original too: then it
+  // stays, and the trim has to fit (roughly its share of the original).
+  const shared = await tdb()
+    .selectFrom("photos")
+    .select("id")
+    .where("id", "!=", photo.id)
+    .where((eb) =>
+      eb.or([eb("image_file_id", "=", source.id), eb("source_image_file_id", "=", source.id)]),
+    )
+    .executeTakeFirst();
+  if (shared) {
     const { quota_bytes, storage_used_bytes } = await currentTenant();
     const estimate =
       ((statSync(sourcePath, { throwIfNoEntry: false })?.size ?? 0) * (end - start)) / duration;
     if (quota_bytes !== null && storage_used_bytes + estimate > quota_bytes) {
       throw fail("quota_exceeded");
     }
-    const info = await videoTools.run(() => probe(sourcePath));
-    if (!info) throw fail("unreadable_video");
-    const at = await posterWithin(photo, source, cut);
-    try {
-      file = await storeVideoFile(
-        await poster(sourcePath, at, info),
-        {
-          content_hash: contentHash,
-          duration_ms: end - start,
-          poster_ms: at - start,
-          video_source: null,
-        },
-        0,
-      );
-      queue = true;
-    } catch (err) {
-      // The same trim at the same moment: the other request stored it.
-      file = await stored();
-      if (!file) throw err;
-    }
-  } else if (file.video_status === "failed") {
-    const result = await tdb()
-      .updateTable("image_files")
-      .set({ video_status: "processing" })
-      .where("id", "=", file.id)
-      .where("video_status", "=", "failed")
-      .executeTakeFirst();
-    queue = Number(result.numUpdatedRows) === 1;
   }
-  const shown = await imageService.replaceImage(photo, file.id, source.id, cut);
+  const info = await videoTools.run(() => probe(sourcePath));
+  if (!info) throw fail("unreadable_video");
+  const at = await posterWithin(photo, source, cut);
+  const file = await storeVideoFile(
+    await poster(sourcePath, at, info),
+    {
+      // Never shared: every trim is its own file.
+      content_hash: `trim:${Bun.randomUUIDv7()}`,
+      duration_ms: end - start,
+      poster_ms: at - start,
+      video_source: null,
+    },
+    0,
+    !shared,
+  );
+  let shown: PhotoWithImage;
+  try {
+    shown = await imageService.replaceImage(photo, file.id, source.id, cut);
+  } catch (err) {
+    // E.g. another trim of this photo was cut meanwhile and deleted the original.
+    await imageService.dropIfUnused([file.id]);
+    throw err;
+  }
   // Queued once the photo points at it: the job finds its original there.
-  if (queue) enqueue({ tenantId: currentTenantId(), imageFileId: file.id });
+  enqueue({ tenantId: currentTenantId(), imageFileId: file.id });
   return shown;
 }
 

@@ -517,6 +517,14 @@ export async function forgetOriginals(imageFileId: string): Promise<void> {
   await removeFiles(unused);
 }
 
+/** Delete the image files among `ids` that no photo uses (e.g. one stored for a change that failed). */
+export async function dropIfUnused(ids: string[]): Promise<void> {
+  const unused = await tdb()
+    .transaction()
+    .execute((trx) => deleteUnused(trx, ids));
+  await removeFiles(unused);
+}
+
 /**
  * Cutting a trimmed video failed: its photos show their original again, and
  * the failed file goes.

@@ -86,7 +86,7 @@ export const photoRoutes = new Hono<AuthEnv>()
     async (c) =>
       c.json(await videoService.setPoster(c.req.param("photoId"), c.req.valid("json").ms)),
   )
-  // Keep only a part of a video, in ms of the original; DELETE /edit shows all of it again.
+  // Keep only a part of a video, in ms; the rest is deleted for good once it is cut.
   .post(
     "/:photoId/trim",
     validate(

@@ -79,16 +79,22 @@ export async function updateCurrentTenant(patch: {
  * Count `bytes` of new originals against the current tenant's quota, or throw
  * 413. One conditional UPDATE, so concurrent uploads can't overshoot.
  */
-export async function reserveStorage(bytes: number): Promise<void> {
+export async function reserveStorage(
+  bytes: number,
+  /** For what frees more than it takes soon after (a video trim): never refused. */
+  { overQuota = false }: { overQuota?: boolean } = {},
+): Promise<void> {
   const result = await db
     .updateTable("tenants")
     .set((eb) => ({ storage_used_bytes: eb("storage_used_bytes", "+", bytes) }))
     .where("id", "=", currentTenantId())
-    .where((eb) =>
-      eb.or([
-        eb("quota_bytes", "is", null),
-        eb(eb("storage_used_bytes", "+", bytes), "<=", eb.ref("quota_bytes")),
-      ]),
+    .$if(!overQuota, (q) =>
+      q.where((eb) =>
+        eb.or([
+          eb("quota_bytes", "is", null),
+          eb(eb("storage_used_bytes", "+", bytes), "<=", eb.ref("quota_bytes")),
+        ]),
+      ),
     )
     .executeTakeFirst();
   if (Number(result.numUpdatedRows) !== 1) {

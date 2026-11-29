@@ -491,6 +491,62 @@ describe("videos", () => {
   );
 
   test(
+    "a full Sammelband can still trim, since trimming frees space",
+    inTenant(async () => {
+      const { user, section } = await album();
+      const { photo } = await videoService.uploadVideo(
+        streamOf(await testVideo({ seconds: 4, hue: 30 })),
+        section.id,
+        user.id,
+      );
+      await videoService.videosIdle();
+      const full = await used();
+      await db
+        .updateTable("tenants")
+        .set({ quota_bytes: full })
+        .where("id", "=", currentTenantId())
+        .execute();
+      await videoService.trimVideo(photo.id, 0, 1000);
+      await videoService.videosIdle();
+      const [cut] = await imageService.photosWithImage({ ids: [photo.id] });
+      expect(cut?.video_status).toBe("ready");
+      expect(await used()).toBeLessThan(full);
+    }),
+  );
+
+  test(
+    "two photos of one video trimmed alike: each gets its own, the original goes",
+    inTenant(async () => {
+      const first = await album("One");
+      const second = await album("Two");
+      const bytes = await testVideo({ seconds: 3, hue: 270 });
+      const { photo: a, imageFile } = await videoService.uploadVideo(
+        streamOf(bytes),
+        first.section.id,
+        first.user.id,
+      );
+      const { photo: b } = await videoService.uploadVideo(
+        streamOf(bytes),
+        second.section.id,
+        second.user.id,
+      );
+      await videoService.videosIdle();
+      await videoService.trimVideo(a.id, 500, 2000);
+      await videoService.videosIdle();
+      await videoService.trimVideo(b.id, 500, 2000);
+      await videoService.videosIdle();
+      const rows = await imageService.photosWithImage({ ids: [a.id, b.id] });
+      for (const p of rows) {
+        expect(p).toMatchObject({ video_status: "ready", source_filename: null, edit: null });
+      }
+      expect(
+        await db.selectFrom("image_files").select("id").where("id", "=", imageFile.id).execute(),
+      ).toEqual([]);
+      expect(videoFiles().length).toBe(2);
+    }),
+  );
+
+  test(
     "if cutting fails, the photo shows its original again",
     inTenant(async () => {
       const { user, section } = await album();
