@@ -114,6 +114,21 @@ describe("calendar albums", () => {
   );
 
   test(
+    "get the default settings when created without",
+    inTenant(async () => {
+      const user = await createUser();
+      const album = await albumService.createAlbum({
+        title: "No settings",
+        folderId: null,
+        createdBy: user.id,
+        kind: "calendar",
+      });
+      expect(album.calendar).toEqual(defaultCalendarSettings("de-AT"));
+      expect(await sectionService.listSections(album.id)).toHaveLength(12);
+    }),
+  );
+
+  test(
     "photo books stay as they were",
     inTenant(async () => {
       const user = await createUser();
@@ -314,8 +329,10 @@ describe("calendar layout", () => {
       if (!strip || !slim || !tile) throw new Error("no area");
       expect(slim.frame.h).toBeGreaterThan(strip.frame.h);
       expect(tile.frame.h).toBeGreaterThan(slim.frame.h);
-      // A slim strip's label stays inside the page's safe area.
+      // A slim strip's label stays inside the page's safe area, and the
+      // strip is little more than the label.
       expect(slim.bottom).toBeLessThanOrEqual(g.height - g.safe + 0.01);
+      expect(slim.bottom - slim.top).toBeLessThan(slim.size * 2);
     }
   });
 

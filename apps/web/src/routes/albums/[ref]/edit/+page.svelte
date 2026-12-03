@@ -93,16 +93,26 @@ async function saveMeta(e?: SubmitEvent) {
   if (ok) dirty = false;
 }
 
-// Calendar settings are saved as they change. Until the latest change is
-// saved, the form shows the draft: live updates of earlier saves (and their
-// answers) would otherwise undo the changes made since.
-let calendarDraft = $state<CalendarSettings | null>(null);
-let calendarSaves = 0;
+// Calendar settings are saved as they change, one save at a time (two at
+// once could reach the server in the wrong order): changes made meanwhile
+// go out together once it's done. Until the latest change is saved, the form
+// shows the draft: live updates of earlier saves (and their answers) would
+// otherwise undo the changes made since.
+let calendarDraft = $state.raw<CalendarSettings | null>(null);
+let calendarSaving = false;
 async function saveCalendar(next: CalendarSettings) {
-  const request = ++calendarSaves;
   calendarDraft = next;
-  const updated = await attempt(() => patch<Album>(`/albums/${live.album.id}`, { calendar: next }));
-  if (request !== calendarSaves) return;
+  if (calendarSaving) return;
+  calendarSaving = true;
+  let updated: Album | undefined;
+  let sent: CalendarSettings | null = null;
+  while (calendarDraft && calendarDraft !== sent) {
+    sent = calendarDraft;
+    const settings = sent;
+    updated = await attempt(() => patch<Album>(`/albums/${live.album.id}`, { calendar: settings }));
+    if (!updated) break;
+  }
+  calendarSaving = false;
   if (updated) live.apply({ album: updated });
   calendarDraft = null;
 }

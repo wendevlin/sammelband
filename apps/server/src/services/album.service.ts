@@ -3,6 +3,7 @@ import {
   type AlbumKind,
   CALENDAR_MONTHS,
   type CalendarSettings,
+  defaultCalendarSettings,
 } from "@sammelband/shared";
 import { type Album, toAlbum } from "../lib/albums";
 import { fail, must } from "../lib/errors";
@@ -77,7 +78,8 @@ export async function listAlbums(): Promise<Album[]> {
 
 /**
  * A new album. A calendar comes with its twelve months (sections), so it
- * never has more or fewer; it needs its settings.
+ * never has more or fewer, and with its settings (else the defaults, as
+ * parseCalendar reads missing ones).
  */
 export async function createAlbum(input: {
   title: string;
@@ -88,7 +90,6 @@ export async function createAlbum(input: {
   calendar?: CalendarSettings;
 }): Promise<Album> {
   const kind = input.kind ?? "book";
-  if (kind === "calendar" && !input.calendar) throw fail("not_a_calendar");
   if (!input.title.trim()) throw fail("title_required");
   if (input.folderId && !(await folderExists(input.folderId))) {
     throw fail("folder_not_found");
@@ -117,7 +118,10 @@ export async function createAlbum(input: {
           cover_photo_id: null,
           cover_filename: null,
           kind,
-          calendar: kind === "calendar" ? JSON.stringify(input.calendar) : null,
+          calendar:
+            kind === "calendar"
+              ? JSON.stringify(input.calendar ?? defaultCalendarSettings("de-AT"))
+              : null,
           created_by: input.createdBy,
           created_at: now,
           updated_at: now,

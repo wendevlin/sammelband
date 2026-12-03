@@ -21,7 +21,7 @@ export const albumRoutes = new Hono<AuthEnv>()
         description,
         folderId: nullableId,
         kind: z.enum(ALBUM_KINDS).optional(),
-        // Calendars: their settings (required for them).
+        // Calendars: their settings (else the defaults).
         calendar: calendarSettingsSchema.optional(),
       }),
     ),

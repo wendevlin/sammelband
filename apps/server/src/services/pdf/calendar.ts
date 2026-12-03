@@ -10,7 +10,7 @@ import {
   monthColor,
   monthLabelParts,
 } from "@sammelband/shared";
-import { placeTree, type Rect, solveFor, treesOf } from "./collage";
+import { placeTree, type Rect, solveFor, type Tree, treesOf } from "./collage";
 import {
   type Box,
   type Geometry,
@@ -69,6 +69,32 @@ const NOTICEABLE_CROP = 1.2;
 const TILE_SHARE = 0.08;
 /** The shapes (width / height) a tile may take besides the one that fits the photos exactly. */
 const TILE_SHAPES = [1.2, 2.5, 5];
+
+/**
+ * Which edges of the whole each leaf of a tree touches, whatever the tiles'
+ * shapes: the bottom if it is in the last child of every stack above it, the
+ * left (right) if in the first (last) child of every row above it.
+ */
+const edgeCache = new Map<Tree, { bottom: boolean; left: boolean; right: boolean }[]>();
+function leafEdges(tree: Tree) {
+  const known = edgeCache.get(tree);
+  if (known) return known;
+  const out: { bottom: boolean; left: boolean; right: boolean }[] = [];
+  const walk = (t: Tree, bottom: boolean, left: boolean, right: boolean) => {
+    if ("leaf" in t) {
+      out[t.leaf] = { bottom, left, right };
+      return;
+    }
+    const last = t.children.length - 1;
+    t.children.forEach((c, i) => {
+      if (t.dir === "v") walk(c, bottom && i === last, left, right);
+      else walk(c, bottom, left && i === 0, right && i === last);
+    });
+  };
+  walk(tree, true, true, true);
+  edgeCache.set(tree, out);
+  return out;
+}
 
 /** The strip at the bottom of a month's page, in pt: about an eighth of the page. */
 export function stripHeight(g: Geometry): number {
@@ -146,7 +172,9 @@ export function monthArea(g: Geometry, placement: MonthPlacement, colored = fals
   // slim one in the bottom margin, down to the safe distance).
   const bottom = placement === "slim" ? safe.bottom : g.y + g.h;
   const height = size * (placement === "slim" ? 1.7 : 1.25 + 0.6);
-  const top = Math.min(bottom - height, g.height - strip + g.gap);
+  // A strip keeps about its share of the page; a slim one only what its label needs.
+  const top =
+    placement === "slim" ? bottom - height : Math.min(bottom - height, g.height - strip + g.gap);
   const inset = colored ? size * 0.6 : 0;
   const r = 3 * g.scale;
   return {
@@ -370,7 +398,15 @@ export function layoutCalendar(input: CalendarLayoutInput, measure: Measure): La
     let best: { rects: Rect[]; tile: Rect; crop: number; cost: number } | null = null;
     const attempt = (strict: boolean) => {
       for (const tree of treesOf(n + 1)) {
+        const edges = leafEdges(tree);
         for (let k = 0; k <= n; k++) {
+          // Only leaves that end up at the bottom (and, strictly, in the
+          // corner the label is aligned to) can be the tile: skip the rest
+          // before solving, which is most of the work.
+          const at = edges[k];
+          if (!at?.bottom) continue;
+          if (strict && align === "left" && !at.left) continue;
+          if (strict && align === "right" && !at.right) continue;
           const variants: {
             aspectsAt: (x: number) => number[];
             lo: number;
@@ -504,6 +540,8 @@ export function layoutCalendar(input: CalendarLayoutInput, measure: Measure): La
       const fill = color ?? COLORS.highlight;
       const label = monthLabel(index, color);
       const placed = photos.length > 0 ? tileCollage(photos, frame, label.unit, area.size) : null;
+      // No collage at all (it would take extreme shapes): say so.
+      if (photos.length > 0 && !placed) leftOut += photos.length;
       // Without photos (or a collage), the tile is the whole page.
       const tile = placed?.tile ?? frame;
       if (placed) boxes.push(...photoBoxes(photos, placed, frame));
@@ -514,6 +552,7 @@ export function layoutCalendar(input: CalendarLayoutInput, measure: Measure): La
     }
 
     const placed = photos.length > 0 ? collage(photos, frame) : null;
+    if (photos.length > 0 && !placed) leftOut += photos.length;
     if (placed) boxes.push(...photoBoxes(photos, placed, frame));
     if (color) boxes.push({ kind: "rect", ...area.band, fill: color, radii: area.radii });
     boxes.push(...monthLabel(index, color).boxes(area, area.size));
