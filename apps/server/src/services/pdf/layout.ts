@@ -75,15 +75,7 @@ export type LayoutInput = {
 export type Radii = [number, number, number, number];
 
 /** A line of text; `width` is its column (for rules and centred lines). */
-/** `halo`: light text on photos, with a thin dark outline. */
-export type TextBox = {
-  kind: "text";
-  x: number;
-  y: number;
-  width: number;
-  line: Line;
-  halo?: boolean;
-};
+export type TextBox = { kind: "text"; x: number; y: number; width: number; line: Line };
 export type PhotoBox = {
   kind: "photo";
   id: string;
@@ -96,8 +88,6 @@ export type PhotoBox = {
   radii: Radii;
   /** Caption lines at (x, y), on the photo in white on a shade. */
   caption: { x: number; y: number; lines: Line[] } | null;
-  /** A shade darkening the photo from `top` (clear) to `bottom`, for text on it. */
-  shade?: { top: number; bottom: number };
 };
 export type RectBox = {
   kind: "rect";

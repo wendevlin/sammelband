@@ -2,12 +2,15 @@ import {
   ALBUM_KINDS,
   type AlbumKind,
   type Album as ApiAlbum,
+  CALENDAR_COLOR,
   CALENDAR_LOCALES,
+  CALENDAR_MONTHS,
   type CalendarSettings,
   DEFAULT_MONTH_LABEL,
   defaultCalendarSettings,
   MAX_CALENDAR_YEAR,
   MIN_CALENDAR_YEAR,
+  MONTH_ALIGNS,
   MONTH_PLACEMENTS,
 } from "@sammelband/shared";
 import { z } from "zod";
@@ -16,6 +19,8 @@ import type { Album as AlbumRow } from "../db/schema";
 // Album rows as the API sends them: `kind` checked, a calendar's settings
 // read from their JSON. Every album row that leaves a service goes through
 // toAlbum().
+
+const calendarColor = z.string().regex(CALENDAR_COLOR);
 
 export const monthLabelSchema = z
   .object({
@@ -27,6 +32,7 @@ export const monthLabelSchema = z
     bold: z.boolean(),
     year: z.boolean(),
     placement: z.enum(MONTH_PLACEMENTS),
+    align: z.enum(MONTH_ALIGNS),
   })
   .strict();
 
@@ -37,6 +43,8 @@ export const calendarSettingsSchema = z
     startYear: z.number().int().min(MIN_CALENDAR_YEAR).max(MAX_CALENDAR_YEAR),
     locale: z.enum(CALENDAR_LOCALES),
     label: monthLabelSchema,
+    color: calendarColor.nullable(),
+    monthColors: z.array(calendarColor.nullable()).length(CALENDAR_MONTHS),
   })
   .strict();
 
@@ -48,20 +56,38 @@ function kindOf(kind: string): AlbumKind {
 }
 
 /**
- * Stored settings; settings that no longer read (or label fields added
- * later) fall back to the defaults, so a calendar always has some.
+ * Stored settings, field by field: a field that no longer reads (or one
+ * added later) takes its default, so a calendar always has settings.
  */
 export function parseCalendar(json: string | null): CalendarSettings {
   const fallback = defaultCalendarSettings("de-AT");
-  if (!json) return fallback;
+  let raw: unknown = null;
   try {
-    const raw = JSON.parse(json);
-    const merged = { ...fallback, ...raw, label: { ...DEFAULT_MONTH_LABEL, ...raw?.label } };
-    const parsed = calendarSettingsSchema.safeParse(merged);
-    return parsed.success ? parsed.data : fallback;
+    raw = json ? JSON.parse(json) : null;
   } catch {
-    return fallback;
+    // Unreadable: the defaults.
   }
+  const record = (v: unknown): Record<string, unknown> =>
+    v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  const fields = <T extends object>(
+    shape: Record<string, z.ZodType>,
+    value: unknown,
+    defaults: T,
+  ) => {
+    const given = record(value);
+    const out: Record<string, unknown> = { ...(defaults as Record<string, unknown>) };
+    for (const [key, schema] of Object.entries(shape)) {
+      const parsed = schema.safeParse(given[key]);
+      if (parsed.success) out[key] = parsed.data;
+    }
+    return out as T;
+  };
+  const { label: _, ...top } = calendarSettingsSchema.shape;
+  const settings = fields(top, raw, fallback);
+  return {
+    ...settings,
+    label: fields(monthLabelSchema.shape, record(raw).label, DEFAULT_MONTH_LABEL),
+  };
 }
 
 export function toAlbum(row: AlbumRow): Album {

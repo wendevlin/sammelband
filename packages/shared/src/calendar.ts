@@ -29,14 +29,18 @@ export type MonthLabelStyle = {
   year: boolean;
   /**
    * Where the month goes on its PDF page: in a strip below the photos, in a
-   * slim strip (more room for the photos), or on the photos at the bottom,
-   * white on a shade, while the photos fill the page.
+   * slim strip (more room for the photos), or in a tile of its own at the
+   * bottom of the photos' collage.
    */
   placement: MonthPlacement;
+  /** Left, in the middle or right of the page (a tile: in that corner). */
+  align: MonthAlign;
 };
 
-export const MONTH_PLACEMENTS = ["strip", "slim", "overlay"] as const;
+export const MONTH_PLACEMENTS = ["strip", "slim", "tile"] as const;
 export type MonthPlacement = (typeof MONTH_PLACEMENTS)[number];
+export const MONTH_ALIGNS = ["left", "center", "right"] as const;
+export type MonthAlign = (typeof MONTH_ALIGNS)[number];
 
 export type CalendarSettings = {
   /** 1–12. */
@@ -44,7 +48,50 @@ export type CalendarSettings = {
   startYear: number;
   locale: CalendarLocale;
   label: MonthLabelStyle;
+  /**
+   * The colour behind every month's label in the PDF (its strip or tile),
+   * "#rrggbb", or null for none.
+   */
+  color: string | null;
+  /** A colour of its own for each month of the year (January first), else null. */
+  monthColors: (string | null)[];
 };
+
+/** A colour as calendars store it. */
+export const CALENDAR_COLOR = /^#[0-9a-f]{6}$/;
+
+/** Soft colours to pick from, besides any other. */
+export const CALENDAR_COLORS = [
+  { id: "sage", color: "#b7c9b0" },
+  { id: "mist", color: "#b4c6d8" },
+  { id: "lavender", color: "#c8bfdf" },
+  { id: "rose", color: "#e8c1c3" },
+  { id: "peach", color: "#f2cfb4" },
+  { id: "sand", color: "#e9dcc2" },
+  { id: "mustard", color: "#dcbf6e" },
+  { id: "terracotta", color: "#c9876a" },
+  { id: "petrol", color: "#4e7a80" },
+  { id: "forest", color: "#5b7657" },
+  { id: "wine", color: "#7d3a47" },
+  { id: "charcoal", color: "#3e4147" },
+] as const;
+
+/** Month `index`'s colour: its own, else the calendar's, else null. */
+export function monthColor(settings: CalendarSettings, index: number): string | null {
+  const { month } = calendarMonth(settings, index);
+  return settings.monthColors[month - 1] ?? settings.color;
+}
+
+/** Whether dark text reads better on `color` than white (by its luminance). */
+export function isLightColor(color: string): boolean {
+  const channel = (i: number) => {
+    const c = Number.parseInt(color.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
+  // Where white and near-black text have the same contrast.
+  return luminance > 0.18;
+}
 
 export const MIN_CALENDAR_YEAR = 1900;
 export const MAX_CALENDAR_YEAR = 2200;
@@ -112,6 +159,7 @@ export const DEFAULT_MONTH_LABEL: MonthLabelStyle = {
   bold: false,
   year: false,
   placement: "strip",
+  align: "center",
 };
 
 /**
@@ -123,7 +171,14 @@ export function defaultCalendarSettings(
   now: Date = new Date(),
 ): CalendarSettings {
   const year = now.getFullYear() + (now.getMonth() >= 8 ? 1 : 0);
-  return { startMonth: 1, startYear: year, locale, label: { ...DEFAULT_MONTH_LABEL } };
+  return {
+    startMonth: 1,
+    startYear: year,
+    locale,
+    label: { ...DEFAULT_MONTH_LABEL },
+    color: null,
+    monthColors: Array<string | null>(CALENDAR_MONTHS).fill(null),
+  };
 }
 
 /** The calendar language closest to a UI language ("de" is German German). */

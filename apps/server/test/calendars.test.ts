@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  CALENDAR_COLORS,
   CALENDAR_LOCALES,
   type CalendarSettings,
   calendarMonth,
@@ -7,10 +8,12 @@ import {
   calendarYears,
   DEFAULT_MONTH_LABEL,
   defaultCalendarSettings,
+  isLightColor,
+  monthColor,
   monthLabel,
 } from "@sammelband/shared";
 import { db } from "../src/db/client";
-import { parseCalendar } from "../src/lib/albums";
+import { calendarSettingsSchema, parseCalendar } from "../src/lib/albums";
 import { exportProfileSpecSchema } from "../src/lib/export-profile-schema";
 import * as albumService from "../src/services/album.service";
 import * as exportService from "../src/services/export.service";
@@ -22,16 +25,15 @@ import {
   monthArea,
   stripHeight,
 } from "../src/services/pdf/calendar";
-import { geometry, type LayoutPhoto } from "../src/services/pdf/layout";
+import { geometry, type LayoutPhoto, type Page } from "../src/services/pdf/layout";
 import * as sectionService from "../src/services/section.service";
 import * as tenantService from "../src/services/tenant.service";
 import { createUser, inTenant, png } from "./helpers";
 
 const settings = (patch: Partial<CalendarSettings> = {}): CalendarSettings => ({
+  ...defaultCalendarSettings("de-AT"),
   startMonth: 1,
   startYear: 2027,
-  locale: "de-AT",
-  label: { ...DEFAULT_MONTH_LABEL },
   ...patch,
 });
 
@@ -305,56 +307,171 @@ describe("calendar layout", () => {
     }
   });
 
-  test("leaves the photos more room in a slim strip, and the whole page on them", () => {
+  test("leaves the photos more room in a slim strip and around a tile", () => {
     for (const profile of [calendarProfileSpec("a4", "print"), calendarProfileSpec("a4", "home")]) {
       const g = geometry(profile);
-      const [strip, slim, overlay] = (["strip", "slim", "overlay"] as const).map((p) =>
-        monthArea(g, p),
-      );
-      if (!strip || !slim || !overlay) throw new Error("no area");
+      const [strip, slim, tile] = (["strip", "slim", "tile"] as const).map((p) => monthArea(g, p));
+      if (!strip || !slim || !tile) throw new Error("no area");
       expect(slim.frame.h).toBeGreaterThan(strip.frame.h);
-      expect(overlay.frame.h).toBeGreaterThan(slim.frame.h);
-      // The label stays inside the page's safe area and, on the photos, inside them.
+      expect(tile.frame.h).toBeGreaterThan(slim.frame.h);
+      // A slim strip's label stays inside the page's safe area.
       expect(slim.bottom).toBeLessThanOrEqual(g.height - g.safe + 0.01);
-      expect(overlay.bottom).toBeLessThanOrEqual(overlay.frame.y + overlay.frame.h);
     }
   });
 
-  test("puts the month on one photo, white and on a shade, when it goes on the photos", () => {
-    const label = { ...DEFAULT_MONTH_LABEL, show: "number_name" as const, year: true };
-    const layout = layoutCalendar(
-      input({
-        profile: calendarProfileSpec("a4", "print"),
-        settings: settings({ label: { ...label, placement: "overlay" } }),
-        months: Array.from({ length: 12 }, (_, i) =>
-          i === 0 ? [] : photos([[1.5, 0.75], [0.8, 1.5, 0.8], [1, 1, 1, 1], [0.7]][i % 4] ?? []),
-        ),
-      }),
-      measure,
-    );
-    const g = geometry(calendarProfileSpec("a4", "print"));
-    layout.pages.slice(1).forEach((page, i) => {
-      if (page.kind !== "content") throw new Error("not a month page");
-      const texts = page.boxes.filter((b) => b.kind === "text");
-      const shots = page.boxes.filter((b) => b.kind === "photo");
-      expect(texts.length).toBeGreaterThan(0);
-      if (i === 0) {
-        // No photos: an ordinary label.
-        for (const t of texts) expect(t.halo).toBeFalsy();
-        return;
-      }
-      // The photos cover the page into the bleed.
-      expect(Math.max(...shots.map((b) => b.y + b.h))).toBeCloseTo(g.height + g.bleed, 3);
-      for (const t of texts) expect(t.halo).toBe(true);
-      const left = Math.min(...texts.map((t) => t.x));
-      const right = Math.max(...texts.map((t) => t.x + t.width));
-      const top = Math.min(...texts.map((t) => t.y));
-      const bottom = Math.max(...texts.map((t) => t.y + t.line.height));
-      const under = shots.filter(
-        (b) => b.x <= left && right <= b.x + b.w && b.y <= top && bottom <= b.y + b.h,
-      );
-      expect(under.length).toBe(1);
-      expect(under[0]?.shade).toBeDefined();
+  const labelOf = (page: Page) => {
+    if (page.kind !== "content") throw new Error("not a month page");
+    const texts = page.boxes.filter((b) => b.kind === "text");
+    return {
+      texts,
+      left: Math.min(...texts.map((t) => t.x)),
+      right: Math.max(...texts.map((t) => t.x + t.width)),
+      top: Math.min(...texts.map((t) => t.y)),
+      bottom: Math.max(...texts.map((t) => t.y + t.line.height)),
+    };
+  };
+  const months = Array.from({ length: 12 }, (_, i) =>
+    i === 0 ? [] : photos([[1.5, 0.75], [0.8, 1.5, 0.8], [1, 1, 1, 1], [0.7]][i % 4] ?? []),
+  );
+
+  for (const align of ["left", "center", "right"] as const) {
+    test(`puts the month in a tile at the bottom, ${align}, in its colour`, () => {
+      const profile = calendarProfileSpec("a4", "print");
+      const g = geometry(profile);
+      const s = settings({
+        label: {
+          ...DEFAULT_MONTH_LABEL,
+          show: "number_name",
+          year: true,
+          placement: "tile",
+          align,
+        },
+        color: "#4e7a80",
+        monthColors: ["#e8c1c3", ...Array(11).fill(null)],
+      });
+      const layout = layoutCalendar(input({ profile, settings: s, months }), measure);
+      layout.pages.slice(1).forEach((page, i) => {
+        if (page.kind !== "content") throw new Error("not a month page");
+        const tiles = page.boxes.filter((b) => b.kind === "rect");
+        expect(tiles).toHaveLength(1);
+        const tile = tiles[0];
+        if (tile?.kind !== "rect") throw new Error("no tile");
+        // January (the first month) has its own colour, light: dark text.
+        expect(tile.fill).toBe(i === 0 ? "#e8c1c3" : "#4e7a80");
+        const label = labelOf(page);
+        for (const t of label.texts) {
+          expect(t.line.spans[0]?.color).toBe(i === 0 ? "#2F1C1A" : "#FFFFFF");
+        }
+        // The label is inside its tile and the page's safe area.
+        expect(label.left).toBeGreaterThanOrEqual(Math.max(tile.x, g.safe) - 0.01);
+        expect(label.right).toBeLessThanOrEqual(Math.min(tile.x + tile.w, g.width - g.safe) + 0.01);
+        expect(label.top).toBeGreaterThanOrEqual(tile.y - 0.01);
+        expect(label.bottom).toBeLessThanOrEqual(
+          Math.min(tile.y + tile.h, g.height - g.safe) + 0.01,
+        );
+        const photosOn = page.boxes.filter((b) => b.kind === "photo");
+        if (photosOn.length === 0) {
+          // A month without photos: the tile is the page.
+          expect(tile.w).toBeCloseTo(g.width + 2 * g.bleed, 3);
+          return;
+        }
+        // At the bottom of the page, in the corner the label is aligned to,
+        // and not much of the page.
+        expect(tile.y + tile.h).toBeCloseTo(g.height + g.bleed, 3);
+        if (align === "left") expect(tile.x).toBeCloseTo(-g.bleed, 3);
+        if (align === "right") expect(tile.x + tile.w).toBeCloseTo(g.width + g.bleed, 3);
+        expect(tile.w * tile.h).toBeLessThan(
+          0.2 * (g.width + 2 * g.bleed) * (g.height + 2 * g.bleed),
+        );
+        // Photos and tile don't overlap.
+        for (const p of photosOn) {
+          const apart =
+            p.x + p.w <= tile.x + 0.01 ||
+            tile.x + tile.w <= p.x + 0.01 ||
+            p.y + p.h <= tile.y + 0.01 ||
+            tile.y + tile.h <= p.y + 0.01;
+          expect(apart).toBe(true);
+        }
+      });
     });
+  }
+
+  test("aligns the month in its strip and fills the strip with the month's colour", () => {
+    const g = geometry(calendarProfileSpec("a4", "home"));
+    for (const align of ["left", "center", "right"] as const) {
+      for (const color of [null, "#7d3a47"]) {
+        const s = settings({ label: { ...DEFAULT_MONTH_LABEL, align }, color });
+        const layout = layoutCalendar(input({ settings: s }), measure);
+        const page = layout.pages[2] as Page;
+        if (page.kind !== "content") throw new Error("not a month page");
+        const bands = page.boxes.filter((b) => b.kind === "rect");
+        expect(bands).toHaveLength(color ? 1 : 0);
+        const label = labelOf(page);
+        // Without a colour the label lines up with the photos; on one, it keeps a distance.
+        const inset = color ? 1 : 0;
+        const size = label.texts[0]?.line.size ?? 0;
+        if (align === "left") expect(label.left).toBeCloseTo(g.x + inset * size * 0.6, 1);
+        if (align === "right") expect(label.right).toBeCloseTo(g.x + g.w - inset * size * 0.6, 1);
+        if (align === "center")
+          expect((label.left + label.right) / 2).toBeCloseTo(g.x + g.w / 2, 1);
+        if (color) {
+          for (const t of label.texts) expect(t.line.spans[0]?.color).toBe("#FFFFFF");
+        }
+      }
+    }
   });
+});
+
+describe("calendar colours", () => {
+  test("a month's own colour wins over the calendar's, by month of the year", () => {
+    const s = settings({
+      startMonth: 11,
+      color: "#b7c9b0",
+      monthColors: ["#e8c1c3", ...Array(11).fill(null)],
+    });
+    expect(monthColor(s, 0)).toBe("#b7c9b0"); // November
+    expect(monthColor(s, 2)).toBe("#e8c1c3"); // January
+    expect(monthColor(settings(), 0)).toBeNull();
+  });
+
+  test("light colours get dark text, dark ones white", () => {
+    for (const c of CALENDAR_COLORS) {
+      expect(isLightColor(c.color)).toBe(!["petrol", "forest", "wine", "charcoal"].includes(c.id));
+    }
+    expect(isLightColor("#ffffff")).toBe(true);
+    expect(isLightColor("#000000")).toBe(false);
+  });
+
+  test("stored settings keep what still reads, field by field", () => {
+    const stored = JSON.stringify({
+      ...settings({ startMonth: 4, color: "#4e7a80" }),
+      label: { ...DEFAULT_MONTH_LABEL, bold: true, placement: "overlay" },
+      monthColors: ["red"],
+    });
+    const read = parseCalendar(stored);
+    expect(read.startMonth).toBe(4);
+    expect(read.color).toBe("#4e7a80");
+    expect(read.label.bold).toBe(true);
+    expect(read.label.placement).toBe("strip");
+    expect(read.monthColors).toEqual(Array(12).fill(null));
+  });
+
+  test(
+    "the API takes only colours it can store",
+    inTenant(async () => {
+      const { album } = await calendar();
+      const upper = { ...settings(), color: "#4E7A80" };
+      expect(calendarSettingsSchema.safeParse(upper).success).toBe(false);
+      const short = { ...settings(), monthColors: ["#e8c1c3"] };
+      expect(calendarSettingsSchema.safeParse(short).success).toBe(false);
+      const ok = {
+        ...settings(),
+        color: "#4e7a80",
+        monthColors: ["#e8c1c3", ...Array(11).fill(null)],
+      };
+      expect(calendarSettingsSchema.safeParse(ok).success).toBe(true);
+      const updated = await albumService.updateAlbum(album.id, { calendar: ok });
+      expect(updated.calendar?.monthColors[0]).toBe("#e8c1c3");
+    }),
+  );
 });

@@ -4,8 +4,10 @@ import {
   type CalendarLocale,
   type CalendarSettings,
   calendarMonth,
+  type MonthAlign,
   type MonthLabelStyle,
   type MonthPlacement,
+  monthColor,
   monthName,
 } from "@sammelband/shared";
 import { calendarLocaleLabel } from "#lib/calendar.ts";
@@ -14,13 +16,14 @@ import { Label } from "#lib/components/ui/label/index.ts";
 import { Switch } from "#lib/components/ui/switch/index.ts";
 import { m } from "#lib/paraglide/messages.js";
 import { cn } from "#lib/utils.ts";
+import CalendarColors from "./calendar-colors.svelte";
 import CalendarStart from "./calendar-start.svelte";
 import MonthLabel from "./month-label.svelte";
 
 /**
- * A calendar's settings: when it starts, the months' language and how they
- * are labelled, with a preview of the first months as calendar pages (photo
- * above, month at the bottom, as in the PDF). Every change goes out at once.
+ * A calendar's settings: when it starts, the months' language, how and
+ * where they are labelled and their colours, with a preview of the first
+ * months as calendar pages (as in the PDF). Every change goes out at once.
  */
 let {
   settings,
@@ -40,7 +43,12 @@ const shows = [
 const placements = [
   { value: "strip", label: m.calendar_placement_strip() },
   { value: "slim", label: m.calendar_placement_slim() },
-  { value: "overlay", label: m.calendar_placement_overlay() },
+  { value: "tile", label: m.calendar_placement_tile() },
+];
+const aligns = [
+  { value: "left", label: m.calendar_align_left() },
+  { value: "center", label: m.calendar_align_center() },
+  { value: "right", label: m.calendar_align_right() },
 ];
 const fonts = [
   { value: "serif", label: m.calendar_font_serif() },
@@ -56,6 +64,9 @@ const names = $derived([
   { value: "long", label: monthName(settings.locale, first, "long") },
   { value: "short", label: monthName(settings.locale, first, "short") },
 ]);
+const justify = $derived(
+  { left: "justify-start", center: "justify-center", right: "justify-end" }[label.align],
+);
 </script>
 
 <div class="grid gap-6">
@@ -81,14 +92,24 @@ const names = $derived([
   <fieldset class="grid gap-4">
     <legend class="mb-2 text-sm font-medium">{m.calendar_label()}</legend>
     <div class="grid gap-4 sm:grid-cols-2">
-      <div class="grid gap-1.5 sm:col-span-2">
+      <div class="grid gap-1.5">
         <Label class="text-xs text-muted-foreground">{m.calendar_placement()}</Label>
         <SimpleSelect
           label={m.calendar_placement()}
           value={label.placement}
           options={placements}
           onchange={(v) => setLabel({ placement: v as MonthPlacement })}
-          class="w-full sm:w-80"
+          class="w-full"
+        />
+      </div>
+      <div class="grid gap-1.5">
+        <Label class="text-xs text-muted-foreground">{m.calendar_align()}</Label>
+        <SimpleSelect
+          label={m.calendar_align()}
+          value={label.align}
+          options={aligns}
+          onchange={(v) => setLabel({ align: v as MonthAlign })}
+          class="w-full"
         />
       </div>
       <div class="grid gap-1.5">
@@ -151,41 +172,59 @@ const names = $derived([
     </div>
   </fieldset>
 
+  <CalendarColors {settings} {onchange} />
+
   <fieldset class="grid gap-2">
     <legend class="mb-2 text-sm font-medium">{m.calendar_preview()}</legend>
     <div class="grid grid-cols-3 gap-3 sm:max-w-md" aria-hidden="true">
       {#each [0, 1, 2] as index (index)}
-        <div
-          class="relative flex aspect-[210/297] flex-col overflow-hidden rounded-sm border bg-card shadow-xs"
-        >
-          {#if label.placement === "overlay"}
-            <div class="absolute inset-0 bg-muted">
-              <div
-                class="absolute inset-x-0 bottom-0 h-1/4 bg-linear-to-t from-black/60 to-transparent"
-              ></div>
-            </div>
-            <div
-              class="absolute inset-x-0 bottom-[5%] flex justify-center px-1 text-[0.7rem] leading-none"
-            >
-              <MonthLabel {settings} {index} onPhoto class="justify-center text-center" />
-            </div>
-          {:else}
-            <div class="m-[8%] mb-0 flex-1 rounded-sm bg-muted"></div>
-            <div
-              class={cn(
-                "flex items-center justify-center px-1 leading-none",
-                label.placement === "slim" ? "h-[8%] text-[0.65rem]" : "h-[13%] text-[0.8rem]",
-              )}
-            >
-              <MonthLabel {settings} {index} class="justify-center text-center" />
-            </div>
-          {/if}
-        </div>
+        {@render page(index, monthColor(settings, index))}
       {/each}
     </div>
     <p class="text-xs text-muted-foreground">{m.calendar_pdf_note()}</p>
   </fieldset>
 </div>
+
+<!-- A month's page in small: photos (grey) and the month where the PDF puts it. -->
+{#snippet page(index: number, fill: string | null)}
+  <div
+    class="flex aspect-[210/297] flex-col gap-[3%] overflow-hidden rounded-sm border bg-card p-[8%] shadow-xs"
+  >
+    {#if label.placement === "tile"}
+      <div class="flex-1 rounded-sm bg-muted"></div>
+      <div class="flex h-[22%] gap-[3%]">
+        {#if label.align !== "left"}
+          <div class="flex-1 rounded-sm bg-muted"></div>
+        {/if}
+        <div
+          class={cn(
+            "flex w-[68%] overflow-hidden items-center rounded-sm px-[6%] text-[0.5rem] leading-none",
+            justify,
+          )}
+          style:background-color={fill ?? "var(--highlight)"}
+        >
+          <MonthLabel {settings} {index} {fill} class="flex-nowrap whitespace-nowrap" />
+        </div>
+        {#if label.align !== "right"}
+          <div class="flex-1 rounded-sm bg-muted"></div>
+        {/if}
+      </div>
+    {:else}
+      <div class="flex-1 rounded-sm bg-muted"></div>
+      <div
+        class={cn(
+          "flex items-center rounded-sm leading-none",
+          justify,
+          fill && "px-[6%]",
+          label.placement === "slim" ? "h-[9%] text-[0.6rem]" : "h-[13%] text-[0.75rem]",
+        )}
+        style:background-color={fill}
+      >
+        <MonthLabel {settings} {index} {fill} class="flex-nowrap whitespace-nowrap" />
+      </div>
+    {/if}
+  </div>
+{/snippet}
 
 {#snippet toggle(id: string, text: string, checked: boolean, set: (v: boolean) => void)}
   <div class="flex items-center justify-between gap-3 sm:justify-start">
