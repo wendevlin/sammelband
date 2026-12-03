@@ -2,6 +2,8 @@
 // returns. Page geometry is data, so a print service can later bring its own
 // formats, bleed and page-count rules without touching the layout code.
 
+import type { AlbumKind } from "./calendar";
+
 export type PageFormat = {
   /** Trim size: the finished page, in mm. */
   width: number;
@@ -85,6 +87,12 @@ export type CoverSpec =
     };
 
 export type ExportProfileSpec = {
+  /**
+   * What the profile is for: photo books, or calendars (calendar albums).
+   * A calendar is always a front and one page per month (13 pages, single
+   * pages); its pages, spreads, gutter, logo and cover settings are not used.
+   */
+  kind: AlbumKind;
   purpose: ExportPurpose;
   /** Trim size of one book page. */
   pageWidthMm: number;
@@ -135,6 +143,7 @@ export function formatProfileSpec(format: ExportFormat, purpose: ExportPurpose):
   const f = PAGE_FORMATS[format];
   const p = PURPOSES[purpose];
   return {
+    kind: "book",
     purpose,
     pageWidthMm: f.width,
     pageHeightMm: f.height,
@@ -161,6 +170,7 @@ export const builtinProfileId = (purpose: ExportPurpose, format: ExportFormat) =
  * profile and adjust it).
  */
 export const SAAL_LAYFLAT_275: ExportProfileSpec = {
+  kind: "book",
   purpose: "print",
   pageWidthMm: 275,
   pageHeightMm: 193,
@@ -181,6 +191,50 @@ export const SAAL_LAYFLAT_275: ExportProfileSpec = {
   },
 };
 
+// --- Calendars ----------------------------------------------------------------
+
+/** Page formats of the built-in calendar profiles (wall calendars). */
+export const CALENDAR_FORMATS = ["a4", "a4-landscape", "a3", "a3-landscape", "square-30"] as const;
+export type CalendarFormat = (typeof CALENDAR_FORMATS)[number];
+
+export const CALENDAR_PAGE_FORMATS: Record<CalendarFormat, { width: number; height: number }> = {
+  a4: { width: 210, height: 297 },
+  "a4-landscape": { width: 297, height: 210 },
+  a3: { width: 297, height: 420 },
+  "a3-landscape": { width: 420, height: 297 },
+  "square-30": { width: 300, height: 300 },
+};
+
+/** Pages of a calendar PDF: the front and one per month. */
+export const CALENDAR_PAGES = 13;
+
+/** The built-in calendar profile of a page format and purpose. */
+export function calendarProfileSpec(
+  format: CalendarFormat,
+  purpose: ExportPurpose,
+): ExportProfileSpec {
+  const f = CALENDAR_PAGE_FORMATS[format];
+  const p = PURPOSES[purpose];
+  return {
+    kind: "calendar",
+    purpose,
+    pageWidthMm: f.width,
+    pageHeightMm: f.height,
+    bleedMm: p.bleedMm,
+    dpi: p.dpi,
+    edgeToEdge: p.edgeToEdge,
+    layout: "single",
+    firstPageRight: false,
+    pages: { min: CALENDAR_PAGES, max: CALENDAR_PAGES, step: 1 },
+    gutterMm: 0,
+    logo: false,
+    cover: { mode: "pages" },
+  };
+}
+
+export const builtinCalendarProfileId = (purpose: ExportPurpose, format: CalendarFormat) =>
+  `calendar-${purpose}:${format}`;
+
 /** Built-in profiles, in the order the export dialog shows them. */
 export const BUILTIN_PROFILES: { id: string; spec: ExportProfileSpec }[] = [
   ...EXPORT_PURPOSES.flatMap((purpose) =>
@@ -190,6 +244,12 @@ export const BUILTIN_PROFILES: { id: string; spec: ExportProfileSpec }[] = [
     })),
   ),
   { id: "print:saal-layflat-275x193", spec: SAAL_LAYFLAT_275 },
+  ...EXPORT_PURPOSES.flatMap((purpose) =>
+    CALENDAR_FORMATS.map((format) => ({
+      id: builtinCalendarProfileId(purpose, format),
+      spec: calendarProfileSpec(format, purpose),
+    })),
+  ),
 ];
 
 export function builtinProfile(id: string): { id: string; spec: ExportProfileSpec } | undefined {
@@ -212,7 +272,11 @@ export type ExportWarning =
   /** Blank pages added to reach the profile's page count. */
   | { code: "blank_pages"; params: { count: number } }
   /** Photos cropped noticeably to fill their pages. */
-  | { code: "photos_cropped"; params: { count: number } };
+  | { code: "photos_cropped"; params: { count: number } }
+  /** Calendars: months without photos (their page only has the month). */
+  | { code: "empty_months"; params: { count: number } }
+  /** Calendars: photos left out, past the most a month's page holds. */
+  | { code: "photos_left_out"; params: { count: number } };
 
 export type ExportOptions = {
   purpose: ExportPurpose;

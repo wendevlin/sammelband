@@ -111,12 +111,17 @@ export const ERRORS = {
   album_not_found: { status: 404, message: "Album not found" },
   title_required: { status: 400, message: "Title required" },
   target_not_found: { status: 404, message: "The drop target is no longer here" },
+  not_a_calendar: { status: 409, message: "This album isn't a calendar" },
 
   // Sections
   section_not_found: { status: 404, message: "Section not found" },
   anchor_section_not_found: {
     status: 404,
     message: "The neighbouring section no longer exists",
+  },
+  calendar_months_fixed: {
+    status: 409,
+    message: "A calendar always has its twelve months; they can't be added, removed or moved",
   },
 
   // PDF export
@@ -131,6 +136,10 @@ export const ERRORS = {
       `The album needs more pages than this print profile allows (at most ${p.max})`,
   },
   export_profile_not_found: { status: 404, message: "This print profile doesn't exist" },
+  export_profile_wrong_kind: {
+    status: 400,
+    message: "This print profile is for another kind of album (photo book or calendar)",
+  },
   export_profile_disabled: {
     status: 403,
     message: "This print profile is switched off in this Sammelband",

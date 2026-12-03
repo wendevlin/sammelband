@@ -1,6 +1,6 @@
 <script lang="ts">
 import Plus from "@lucide/svelte/icons/plus";
-import type { Photo, Section } from "@sammelband/shared";
+import type { CalendarSettings, Photo, Section } from "@sammelband/shared";
 import { flushSync, tick } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { del, post } from "#lib/api.ts";
@@ -15,9 +15,21 @@ import SectionCard from "./section-card.svelte";
  * The album's sections, in order, plus one empty section at the end once the
  * last one has content. That one lives only here until it's typed into. The
  * "+" above a section inserts another such empty card there.
+ *
+ * A calendar (`calendar` set) has its twelve months instead: no empty card,
+ * no "+", nothing to move or delete, only each month's photos.
  */
-let { albumId, sections, photos }: { albumId: string; sections: Section[]; photos: Photo[] } =
-  $props();
+let {
+  albumId,
+  sections,
+  photos,
+  calendar = null,
+}: {
+  albumId: string;
+  sections: Section[];
+  photos: Photo[];
+  calendar?: CalendarSettings | null;
+} = $props();
 
 // Photo pickers reopen in the folder they were in, until the editor closes.
 providePickerMemory(() => albumId);
@@ -78,6 +90,9 @@ const items = $derived.by(() => {
     if (anchor) before.set(anchor, [...(before.get(anchor) ?? []), insert]);
   }
   const list: Item[] = [];
+  if (calendar) {
+    return ordered.map((s): Item => ({ key: s.id, section: s, insert: null, slot: null }));
+  }
   for (const s of ordered) {
     for (const insert of before.get(s.id) ?? []) {
       list.push({ key: insert.key, section: null, insert, slot: s.id });
@@ -221,6 +236,7 @@ async function move(dragged: string, targetId: string, after: boolean) {
       <SectionCard
         {albumId}
         section={s}
+        month={calendar && s ? { settings: calendar, index: ordered.indexOf(s) } : undefined}
         photos={s ? photosOf(s.id) : []}
         anchor={item.insert ? () => slotOf(item.key) : undefined}
         focusTitle={item.insert?.focus ?? 0}

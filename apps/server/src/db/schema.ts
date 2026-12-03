@@ -24,6 +24,10 @@ export type Album = {
   cover_photo_id: string | null;
   /** Kept up to date by imageService.albumChanged(). */
   cover_filename: string | null;
+  /** "book" or "calendar" (AlbumKind). */
+  kind: string;
+  /** Calendars: JSON CalendarSettings; read with toAlbum(). */
+  calendar: string | null;
   created_by: string | null;
   created_at: number;
   updated_at: number;

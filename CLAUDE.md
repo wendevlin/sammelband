@@ -104,6 +104,14 @@ where `.env`, the dev SQLite file, `uploads/` and `dist/` live.
   0/1, `sort_order`); photos belong to a section (`photos.section_id`). The editor
   shows one empty section at the end that exists only in the browser; its first
   input or upload creates the row, so the database has no empty placeholders.
+- Calendars are albums with `kind = "calendar"` and their settings in `albums.calendar`
+  (JSON: start month and year, month-name language incl. Austrian `de-AT` "Jänner", label
+  style; shared `calendar.ts`). Album rows leave services through `toAlbum()`
+  (`lib/albums.ts`), which reads both. A calendar gets its 12 sections (months) on
+  creation; they can't be added, deleted or reordered (`calendar_months_fixed`), and
+  their title and text are unused. Export profiles have a `kind` too: calendar profiles
+  (`CALENDAR_FORMATS`) make a cover with title and year plus one page per month, laid out
+  by `services/pdf/calendar.ts` with the month label always at the bottom.
 - Every change to an album's sections, photos or chosen cover calls
   `imageService.albumChanged(albumId)`: it bumps `updated_at` and recomputes the stored
   `albums.cover_filename` that library pages read.

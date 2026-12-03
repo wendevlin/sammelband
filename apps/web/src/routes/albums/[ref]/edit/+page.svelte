@@ -3,12 +3,13 @@ import ArrowLeft from "@lucide/svelte/icons/arrow-left";
 import Check from "@lucide/svelte/icons/check";
 import Ellipsis from "@lucide/svelte/icons/ellipsis";
 import Trash from "@lucide/svelte/icons/trash-2";
-import type { Folder } from "@sammelband/shared";
+import type { Album, CalendarSettings, Folder } from "@sammelband/shared";
 import { AlbumExports } from "#lib/album-exports.svelte.ts";
 import { getAlbumState } from "#lib/album-state.svelte.ts";
 import { del, patch, post } from "#lib/api.ts";
 import { attempt } from "#lib/attempt.ts";
 import SimpleSelect from "#lib/components/app/simple-select.svelte";
+import CalendarSettingsForm from "#lib/components/calendar/calendar-settings.svelte";
 import ConfirmDialog from "#lib/components/dialogs/confirm-dialog.svelte";
 import SectionEditor from "#lib/components/editor/section-editor.svelte";
 import { Button } from "#lib/components/ui/button/index.ts";
@@ -90,6 +91,20 @@ async function saveMeta(e?: SubmitEvent) {
   );
   saving = false;
   if (ok) dirty = false;
+}
+
+// Calendar settings are saved as they change. Until the latest change is
+// saved, the form shows the draft: live updates of earlier saves (and their
+// answers) would otherwise undo the changes made since.
+let calendarDraft = $state<CalendarSettings | null>(null);
+let calendarSaves = 0;
+async function saveCalendar(next: CalendarSettings) {
+  const request = ++calendarSaves;
+  calendarDraft = next;
+  const updated = await attempt(() => patch<Album>(`/albums/${live.album.id}`, { calendar: next }));
+  if (request !== calendarSaves) return;
+  if (updated) live.apply({ album: updated });
+  calendarDraft = null;
 }
 
 const setCover = (photoId: string | null) =>
@@ -175,11 +190,33 @@ async function deleteAlbum() {
 
 <Tabs.Root value="content">
   <Tabs.List class="mb-6">
-    <Tabs.Trigger value="content">{m.album_tab_content()}</Tabs.Trigger>
+    <Tabs.Trigger value="content"
+      >{live.album.calendar ? m.album_tab_months() : m.album_tab_content()}</Tabs.Trigger
+    >
+    {#if live.album.calendar}
+      <Tabs.Trigger value="calendar">{m.album_tab_calendar()}</Tabs.Trigger>
+    {/if}
     <Tabs.Trigger value="cover">{m.album_tab_cover()}</Tabs.Trigger>
   </Tabs.List>
+  {#if live.album.calendar}
+    <Tabs.Content value="calendar">
+      <Card.Root>
+        <Card.Content>
+          <CalendarSettingsForm
+            settings={calendarDraft ?? live.album.calendar}
+            onchange={saveCalendar}
+          />
+        </Card.Content>
+      </Card.Root>
+    </Tabs.Content>
+  {/if}
   <Tabs.Content value="content">
-    <SectionEditor albumId={live.album.id} sections={live.sections} photos={live.photos} />
+    <SectionEditor
+      albumId={live.album.id}
+      sections={live.sections}
+      photos={live.photos}
+      calendar={live.album.calendar}
+    />
   </Tabs.Content>
   <Tabs.Content value="cover">
     <p class="mb-4 text-sm text-muted-foreground">

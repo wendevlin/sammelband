@@ -1,4 +1,6 @@
 import {
+  CALENDAR_FORMATS,
+  type CalendarFormat,
   EXPORT_FORMATS,
   type ExportFormat,
   type ExportProfileSnapshot,
@@ -8,7 +10,7 @@ import {
 import { getLocale } from "#lib/i18n.ts";
 import { m } from "#lib/paraglide/messages.js";
 
-export function formatLabel(format: ExportFormat): string {
+export function formatLabel(format: ExportFormat | CalendarFormat): string {
   return {
     a4: m.export_format_a4,
     "a4-landscape": m.export_format_a4_landscape,
@@ -16,8 +18,13 @@ export function formatLabel(format: ExportFormat): string {
     "a5-landscape": m.export_format_a5_landscape,
     "square-21": m.export_format_square_21,
     letter: m.export_format_letter,
+    a3: m.export_format_a3,
+    "a3-landscape": m.export_format_a3_landscape,
+    "square-30": m.export_format_square_30,
   }[format]();
 }
+
+const FORMATS: readonly string[] = [...EXPORT_FORMATS, ...CALENDAR_FORMATS];
 
 export function purposeLabel(purpose: ExportPurpose): string {
   return {
@@ -38,9 +45,10 @@ export function profileLabel(profile: Pick<ExportProfileSnapshot, "id" | "builti
   if (!profile.builtin) return profile.name ?? "";
   const named = NAMED[profile.id];
   if (named) return named();
+  // "print:a4", "calendar-print:a3": the page format follows the colon.
   const format = profile.id.split(":")[1] ?? "";
-  return (EXPORT_FORMATS as readonly string[]).includes(format)
-    ? formatLabel(format as ExportFormat)
+  return FORMATS.includes(format)
+    ? formatLabel(format as ExportFormat | CalendarFormat)
     : profile.id;
 }
 
@@ -57,6 +65,10 @@ export function profileSummary(spec: ExportProfileSpec): string {
     }),
   ];
   if (spec.bleedMm > 0) parts.push(m.export_profile_bleed({ bleed: formatMm(spec.bleedMm) }));
+  if (spec.kind === "calendar") {
+    parts.push(m.export_profile_calendar_pages(), m.export_profile_dpi({ dpi: spec.dpi }));
+    return parts.join(" · ");
+  }
   if (spec.layout === "spread") parts.push(m.export_profile_spreads());
   const { min, max } = spec.pages;
   if (min !== null && max !== null) parts.push(m.export_profile_pages_range({ min, max }));

@@ -12,6 +12,7 @@ import {
 import { z } from "zod";
 import { db } from "../db/client";
 import type { AlbumExportRow } from "../db/schema";
+import { toAlbum } from "../lib/albums";
 import { AppError, fail, must } from "../lib/errors";
 import { emit, topics } from "../lib/events";
 import { exportProfileSpecSchema } from "../lib/export-profile-schema";
@@ -99,7 +100,7 @@ const snapshotSchema = z.object({
 
 const warningsSchema = z.array(
   z.object({
-    code: z.enum(["blank_pages", "photos_cropped"]),
+    code: z.enum(["blank_pages", "photos_cropped", "empty_months", "photos_left_out"]),
     params: z.object({ count: z.number() }),
   }),
 );
@@ -187,7 +188,7 @@ async function requireAlbum(albumId: string) {
     .where("id", "=", albumId)
     .executeTakeFirst();
   if (!album) throw fail("album_not_found");
-  return album;
+  return toAlbum(album);
 }
 
 async function changed(
@@ -236,6 +237,8 @@ export async function createExport(
   if (!(await exportEnabled())) throw fail("export_disabled");
   const profile = await usableProfile(input.profileId);
   const album = await requireAlbum(albumId);
+  // Photo books with book profiles, calendars with calendar profiles.
+  if (profile.spec.kind !== album.kind) throw fail("export_profile_wrong_kind");
   const sections = await sectionService.listSections(albumId);
   const photos = await tdb()
     .selectFrom("photos")
@@ -255,8 +258,12 @@ export async function createExport(
     options: JSON.stringify({
       purpose: profile.spec.purpose,
       captions: input.captions,
-      // The QR code to the album goes on the back: a profile without a cover has none.
-      album_link: (input.albumLink ?? false) && profile.spec.cover.mode !== "none",
+      // The QR code to the album goes on the back: a profile without a cover
+      // has none, nor has a calendar.
+      album_link:
+        (input.albumLink ?? false) &&
+        profile.spec.cover.mode !== "none" &&
+        profile.spec.kind !== "calendar",
     }),
     status: "queued",
     progress: 0,
@@ -433,6 +440,12 @@ async function runExport(id: string): Promise<void> {
         })),
         profile: profile.spec,
         captions: options.captions,
+        ...(album.calendar && {
+          calendar: {
+            settings: album.calendar,
+            months: sections.map((s) => photos.filter((p) => p.section_id === s.id).map(toLayout)),
+          },
+        }),
         original: (photoId) => originalPath(must(filenames.get(photoId), "Photo")),
         videos,
         albumUrl,

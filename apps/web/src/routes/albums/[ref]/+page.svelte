@@ -30,7 +30,10 @@ const live = getAlbumState();
 // Existing exports stay reachable either way.
 const exports = new AlbumExports(() => live.album.id);
 const profiles = new ExportProfiles(() => auth.tenant?.pdf_export_enabled ?? false);
-const canExport = $derived((auth.tenant?.pdf_export_enabled ?? false) && profiles.list.length > 0);
+const canExport = $derived(
+  (auth.tenant?.pdf_export_enabled ?? false) &&
+    profiles.list.some((x) => x.spec.kind === live.album.kind),
+);
 let exportOpen = $state(false);
 let exportsOpen = $state(false);
 let shareOpen = $state(false);
@@ -131,12 +134,13 @@ const trail = $derived.by(() => {
       {/if}
     </div>
   </div>
-  <AlbumContent sections={live.sections} photos={live.photos} />
+  <AlbumContent sections={live.sections} photos={live.photos} calendar={live.album.calendar} />
 </article>
 
 <ExportDialog
   bind:open={exportOpen}
   albumId={live.album.id}
+  kind={live.album.kind}
   {exports}
   {profiles}
   onshowall={() => (exportsOpen = true)}

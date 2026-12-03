@@ -3,7 +3,8 @@ import type PhotoSwipeLightbox from "photoswipe/lightbox";
 import { mount, unmount } from "svelte";
 import { m } from "#lib/paraglide/messages.js";
 import "photoswipe/style.css";
-import type { Photo, Section } from "@sammelband/shared";
+import { type CalendarSettings, monthLabel, type Photo, type Section } from "@sammelband/shared";
+import MonthLabel from "#lib/components/calendar/month-label.svelte";
 import * as Dialog from "#lib/components/ui/dialog/index.ts";
 import { imageUrls } from "#lib/images.ts";
 import { createLightbox } from "#lib/lightbox.ts";
@@ -13,7 +14,16 @@ import MarkdownText from "./markdown-text.svelte";
 import SectionGallery from "./section-gallery.svelte";
 import SectionSlide from "./section-slide.svelte";
 
-let { sections, photos }: { sections: Section[]; photos: Photo[] } = $props();
+/**
+ * An album's sections with their galleries. A calendar (`calendar` set)
+ * shows its twelve months instead, each with its label and photos, empty
+ * ones too; section titles and texts don't belong to calendars.
+ */
+let {
+  sections,
+  photos,
+  calendar = null,
+}: { sections: Section[]; photos: Photo[]; calendar?: CalendarSettings | null } = $props();
 const images = imageUrls();
 
 const bySort = (a: { sort_order: number }, b: { sort_order: number }) =>
@@ -21,14 +31,21 @@ const bySort = (a: { sort_order: number }, b: { sort_order: number }) =>
 
 const photosOf = (sectionId: string) =>
   photos.filter((p) => p.section_id === sectionId).sort(bySort);
-// Sections with nothing to show (a cleared one, or one being filled in) are skipped.
+const ordered = $derived([...sections].sort(bySort));
+// Sections with nothing to show (a cleared one, or one being filled in) are
+// skipped; a calendar shows every month.
 const shown = $derived(
-  [...sections]
-    .sort(bySort)
-    .filter((s) => s.title.trim() || s.text.trim() || photosOf(s.id).length > 0),
+  calendar
+    ? ordered
+    : ordered.filter((s) => s.title.trim() || s.text.trim() || photosOf(s.id).length > 0),
 );
+/** A calendar month's place (0–11), for its label. */
+const monthOf = (s: Section) => ordered.indexOf(s);
+/** What the lightbox shows as a section's title: its title, or a calendar's month. */
+const titleOf = (s: Section | undefined) =>
+  !s ? "" : calendar ? monthLabel(calendar, monthOf(s)) : s.title.trim();
 
-const hasWords = (s: Section) => !!(s.title.trim() || s.text.trim());
+const hasWords = (s: Section) => !calendar && !!(s.title.trim() || s.text.trim());
 
 // One lightbox spanning every section in document order, so swiping flows
 // from one gallery into the next. A section with a title or text starts with
@@ -71,6 +88,8 @@ const INFO_ICON = {
 };
 
 function showSection(data: unknown) {
+  // A calendar month has no text to show.
+  if (calendar) return;
   infoSection = sectionOf(data) ?? null;
   infoOpen = !!infoSection;
 }
@@ -147,7 +166,7 @@ function open(index: number) {
           (el as HTMLButtonElement).type = "button";
           const update = () => {
             const data = pswp.currSlide?.data;
-            const title = isSectionSlide(data) ? "" : (sectionOf(data)?.title.trim() ?? "");
+            const title = isSectionSlide(data) ? "" : titleOf(sectionOf(data));
             el.textContent = title;
             el.title = title;
           };
@@ -167,7 +186,8 @@ function open(index: number) {
         onInit: (el, pswp) => {
           const update = () => {
             const data = pswp.currSlide?.data;
-            el.style.display = !isSectionSlide(data) && sectionOf(data)?.text.trim() ? "" : "none";
+            const text = !calendar && sectionOf(data)?.text.trim();
+            el.style.display = !isSectionSlide(data) && text ? "" : "none";
           };
           pswp.on("change", update);
           update();
@@ -241,11 +261,20 @@ $effect(() => () => {
         s.highlight && "rounded-2xl border border-highlight-border bg-highlight px-5 py-6 sm:px-8",
       )}
     >
-      {#if s.title.trim()}
-        <h2 class="mb-4 max-w-4xl font-heading text-3xl">{s.title}</h2>
-      {/if}
-      {#if s.text.trim()}
-        <MarkdownText text={s.text} class="mb-6 prose max-w-3xl prose-stone dark:prose-invert" />
+      {#if calendar}
+        <h2 class="mb-4 max-w-4xl text-3xl">
+          <MonthLabel settings={calendar} index={monthOf(s)} />
+        </h2>
+        {#if gallery.length === 0}
+          <p class="text-sm text-muted-foreground">{m.calendar_month_empty()}</p>
+        {/if}
+      {:else}
+        {#if s.title.trim()}
+          <h2 class="mb-4 max-w-4xl font-heading text-3xl">{s.title}</h2>
+        {/if}
+        {#if s.text.trim()}
+          <MarkdownText text={s.text} class="mb-6 prose max-w-3xl prose-stone dark:prose-invert" />
+        {/if}
       {/if}
       {#if gallery.length > 0}
         <SectionGallery

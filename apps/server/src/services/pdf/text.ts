@@ -29,7 +29,14 @@ export type Paragraph = {
   rule?: boolean;
 };
 
-export type LineSpan = { text: string; font: FontKey; link?: string; x: number };
+export type LineSpan = {
+  text: string;
+  font: FontKey;
+  link?: string;
+  x: number;
+  /** Its own colour instead of the line's (calendars' month labels). */
+  color?: string;
+};
 
 export type Line = {
   spans: LineSpan[];

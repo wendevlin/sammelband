@@ -9,6 +9,7 @@ import * as exportAlbumVersion from "./0007_export_album_version";
 import * as videos from "./0008_videos";
 import * as photoEdits from "./0009_photo_edits";
 import * as exportProfiles from "./0010_export_profiles";
+import * as calendars from "./0011_calendars";
 
 /**
  * All migrations, in order. Listed statically (instead of read from disk) so
@@ -26,4 +27,5 @@ export const migrations: Record<string, Migration> = {
   "0008_videos": videos,
   "0009_photo_edits": photoEdits,
   "0010_export_profiles": exportProfiles,
+  "0011_calendars": calendars,
 };

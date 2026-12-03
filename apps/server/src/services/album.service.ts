@@ -1,5 +1,10 @@
-import type { AlbumDetail } from "@sammelband/shared";
-import type { Album } from "../db/schema";
+import {
+  type AlbumDetail,
+  type AlbumKind,
+  CALENDAR_MONTHS,
+  type CalendarSettings,
+} from "@sammelband/shared";
+import { type Album, toAlbum } from "../lib/albums";
 import { fail, must } from "../lib/errors";
 import { emit, emitAlbumPatch, type PhotoWithImage, topics } from "../lib/events";
 import { shortId } from "../lib/short-id";
@@ -20,9 +25,8 @@ function slugify(s: string): string {
 }
 
 export async function getAlbum(id: string): Promise<Album | null> {
-  return (
-    (await tdb().selectFrom("albums").selectAll().where("id", "=", id).executeTakeFirst()) ?? null
-  );
+  const row = await tdb().selectFrom("albums").selectAll().where("id", "=", id).executeTakeFirst();
+  return row ? toAlbum(row) : null;
 }
 
 async function folderExists(id: string): Promise<boolean> {
@@ -36,13 +40,12 @@ async function folderExists(id: string): Promise<boolean> {
  */
 export async function resolveAlbum(ref: string): Promise<Album | null> {
   const short = ref.slice(ref.lastIndexOf("-") + 1);
-  return (
-    (await tdb()
-      .selectFrom("albums")
-      .selectAll()
-      .where("short_id", "=", short)
-      .executeTakeFirst()) ?? null
-  );
+  const row = await tdb()
+    .selectFrom("albums")
+    .selectAll()
+    .where("short_id", "=", short)
+    .executeTakeFirst();
+  return row ? toAlbum(row) : null;
 }
 
 async function uniqueShortId(): Promise<string> {
@@ -58,26 +61,34 @@ async function uniqueShortId(): Promise<string> {
 }
 
 export async function getAlbumBySlug(slug: string, folderId: string | null): Promise<Album | null> {
-  return (
-    (await tdb()
-      .selectFrom("albums")
-      .selectAll()
-      .where("slug", "=", slug)
-      .where("folder_id", folderId === null ? "is" : "=", folderId)
-      .executeTakeFirst()) ?? null
-  );
+  const row = await tdb()
+    .selectFrom("albums")
+    .selectAll()
+    .where("slug", "=", slug)
+    .where("folder_id", folderId === null ? "is" : "=", folderId)
+    .executeTakeFirst();
+  return row ? toAlbum(row) : null;
 }
 
-export function listAlbums(): Promise<Album[]> {
-  return tdb().selectFrom("albums").selectAll().orderBy("created_at", "desc").execute();
+export async function listAlbums(): Promise<Album[]> {
+  const rows = await tdb().selectFrom("albums").selectAll().orderBy("created_at", "desc").execute();
+  return rows.map(toAlbum);
 }
 
+/**
+ * A new album. A calendar comes with its twelve months (sections), so it
+ * never has more or fewer; it needs its settings.
+ */
 export async function createAlbum(input: {
   title: string;
   description?: string | null;
   folderId: string | null;
   createdBy: string;
+  kind?: AlbumKind;
+  calendar?: CalendarSettings;
 }): Promise<Album> {
+  const kind = input.kind ?? "book";
+  if (kind === "calendar" && !input.calendar) throw fail("not_a_calendar");
   if (!input.title.trim()) throw fail("title_required");
   if (input.folderId && !(await folderExists(input.folderId))) {
     throw fail("folder_not_found");
@@ -88,23 +99,48 @@ export async function createAlbum(input: {
 
   const id = Bun.randomUUIDv7();
   const now = Date.now();
+  const tenantId = currentTenantId();
+  const shortIdValue = await uniqueShortId();
   await tdb()
-    .insertInto("albums")
-    .values({
-      id,
-      tenant_id: currentTenantId(),
-      title: input.title.trim(),
-      slug,
-      short_id: await uniqueShortId(),
-      description: input.description ?? null,
-      folder_id: input.folderId,
-      cover_photo_id: null,
-      cover_filename: null,
-      created_by: input.createdBy,
-      created_at: now,
-      updated_at: now,
-    })
-    .execute();
+    .transaction()
+    .execute(async (trx) => {
+      await trx
+        .insertInto("albums")
+        .values({
+          id,
+          tenant_id: tenantId,
+          title: input.title.trim(),
+          slug,
+          short_id: shortIdValue,
+          description: input.description ?? null,
+          folder_id: input.folderId,
+          cover_photo_id: null,
+          cover_filename: null,
+          kind,
+          calendar: kind === "calendar" ? JSON.stringify(input.calendar) : null,
+          created_by: input.createdBy,
+          created_at: now,
+          updated_at: now,
+        })
+        .execute();
+      if (kind !== "calendar") return;
+      await trx
+        .insertInto("sections")
+        .values(
+          Array.from({ length: CALENDAR_MONTHS }, (_, i) => ({
+            id: Bun.randomUUIDv7(),
+            tenant_id: tenantId,
+            album_id: id,
+            sort_order: i + 1,
+            title: "",
+            text: "",
+            highlight: 0,
+            created_at: now,
+            updated_at: now,
+          })),
+        )
+        .execute();
+    });
   const album = must(await getAlbum(id), "Album");
   emit({ topic: topics.albumList(), kind: "created", id, data: album });
   emit({ topic: topics.album(id), kind: "created", id, data: album });
@@ -135,10 +171,13 @@ export async function updateAlbum(
     title?: string;
     description?: string | null;
     folderId?: string | null;
+    /** Calendars only. */
+    calendar?: CalendarSettings;
   },
 ): Promise<Album> {
   const album = await getAlbum(id);
   if (!album) throw fail("album_not_found");
+  if (patch.calendar && album.kind !== "calendar") throw fail("not_a_calendar");
 
   let newFolderId = album.folder_id;
   if (patch.folderId !== undefined) {
@@ -164,6 +203,7 @@ export async function updateAlbum(
       slug: newSlug,
       description: patch.description !== undefined ? patch.description : album.description,
       folder_id: newFolderId,
+      ...(patch.calendar && { calendar: JSON.stringify(patch.calendar) }),
       updated_at: Date.now(),
     })
     .where("id", "=", id)

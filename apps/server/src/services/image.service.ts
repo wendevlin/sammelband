@@ -4,7 +4,8 @@ import type { Transaction } from "kysely";
 import { z } from "zod";
 import { config, SRCSET_WIDTHS } from "../config";
 import { dbType } from "../db/client";
-import type { Album, Database, ImageFile, Photo } from "../db/schema";
+import type { Database, ImageFile, Photo } from "../db/schema";
+import { type Album, toAlbum } from "../lib/albums";
 import { fail, must } from "../lib/errors";
 import { emit, emitAlbumPatch, type PhotoWithImage, topics } from "../lib/events";
 import { imageDecoding } from "../lib/semaphore";
@@ -69,7 +70,7 @@ export async function albumChanged(albumId: string): Promise<void> {
     .selectAll()
     .where("id", "=", albumId)
     .executeTakeFirst();
-  if (album) emitAlbumPatch(albumId, { album });
+  if (album) emitAlbumPatch(albumId, { album: toAlbum(album) });
 }
 
 /** Photos joined with their image metadata, ordered by sort_order. */
@@ -163,7 +164,9 @@ async function getPhoto(id: string): Promise<Photo | null> {
 }
 
 async function getAlbumRow(id: string): Promise<Album> {
-  return tdb().selectFrom("albums").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
+  return toAlbum(
+    await tdb().selectFrom("albums").selectAll().where("id", "=", id).executeTakeFirstOrThrow(),
+  );
 }
 
 export async function uploadPhoto(

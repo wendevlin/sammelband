@@ -1,5 +1,7 @@
+import { ALBUM_KINDS } from "@sammelband/shared";
 import { Hono } from "hono";
 import { z } from "zod";
+import { calendarSettingsSchema } from "../lib/albums";
 import { validate } from "../lib/validate";
 import { type AuthEnv, requireAuth } from "../middleware/auth.middleware";
 import * as albumService from "../services/album.service";
@@ -18,6 +20,9 @@ export const albumRoutes = new Hono<AuthEnv>()
         title: z.string().min(1).max(200),
         description,
         folderId: nullableId,
+        kind: z.enum(ALBUM_KINDS).optional(),
+        // Calendars: their settings (required for them).
+        calendar: calendarSettingsSchema.optional(),
       }),
     ),
     async (c) => {
@@ -27,6 +32,8 @@ export const albumRoutes = new Hono<AuthEnv>()
         description: body.description ?? null,
         folderId: body.folderId ?? null,
         createdBy: c.get("user").id,
+        kind: body.kind,
+        calendar: body.calendar,
       });
       return c.json(album, 201);
     },
@@ -41,6 +48,7 @@ export const albumRoutes = new Hono<AuthEnv>()
         title: z.string().min(1).max(200).optional(),
         description,
         folderId: nullableId,
+        calendar: calendarSettingsSchema.optional(),
       }),
     ),
     async (c) => c.json(await albumService.updateAlbum(c.req.param("id"), c.req.valid("json"))),
