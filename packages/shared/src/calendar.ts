@@ -27,7 +27,16 @@ export type MonthLabelStyle = {
   bold: boolean;
   /** The year after the month. */
   year: boolean;
+  /**
+   * Where the month goes on its PDF page: in a strip below the photos, in a
+   * slim strip (more room for the photos), or on the photos at the bottom,
+   * white on a shade, while the photos fill the page.
+   */
+  placement: MonthPlacement;
 };
+
+export const MONTH_PLACEMENTS = ["strip", "slim", "overlay"] as const;
+export type MonthPlacement = (typeof MONTH_PLACEMENTS)[number];
 
 export type CalendarSettings = {
   /** 1–12. */
@@ -102,6 +111,7 @@ export const DEFAULT_MONTH_LABEL: MonthLabelStyle = {
   font: "serif",
   bold: false,
   year: false,
+  placement: "strip",
 };
 
 /**

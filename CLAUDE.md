@@ -111,7 +111,9 @@ where `.env`, the dev SQLite file, `uploads/` and `dist/` live.
   creation; they can't be added, deleted or reordered (`calendar_months_fixed`), and
   their title and text are unused. Export profiles have a `kind` too: calendar profiles
   (`CALENDAR_FORMATS`) make a cover with title and year plus one page per month, laid out
-  by `services/pdf/calendar.ts` with the month label always at the bottom.
+  by `services/pdf/calendar.ts` with the month label always at the bottom: in a strip
+  below the photos, a slim strip, or on the photos (`label.placement`: white on a shade,
+  always on one photo, never across a gap).
 - Every change to an album's sections, photos or chosen cover calls
   `imageService.albumChanged(albumId)`: it bumps `updated_at` and recomputes the stored
   `albums.cover_filename` that library pages read.

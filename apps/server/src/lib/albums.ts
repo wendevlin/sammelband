@@ -8,6 +8,7 @@ import {
   defaultCalendarSettings,
   MAX_CALENDAR_YEAR,
   MIN_CALENDAR_YEAR,
+  MONTH_PLACEMENTS,
 } from "@sammelband/shared";
 import { z } from "zod";
 import type { Album as AlbumRow } from "../db/schema";
@@ -25,6 +26,7 @@ export const monthLabelSchema = z
     font: z.enum(["sans", "serif"]),
     bold: z.boolean(),
     year: z.boolean(),
+    placement: z.enum(MONTH_PLACEMENTS),
   })
   .strict();
 

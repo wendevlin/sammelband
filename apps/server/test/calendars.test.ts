@@ -19,6 +19,7 @@ import * as imageService from "../src/services/image.service";
 import {
   type CalendarLayoutInput,
   layoutCalendar,
+  monthArea,
   stripHeight,
 } from "../src/services/pdf/calendar";
 import { geometry, type LayoutPhoto } from "../src/services/pdf/layout";
@@ -302,5 +303,58 @@ describe("calendar layout", () => {
         }
       }
     }
+  });
+
+  test("leaves the photos more room in a slim strip, and the whole page on them", () => {
+    for (const profile of [calendarProfileSpec("a4", "print"), calendarProfileSpec("a4", "home")]) {
+      const g = geometry(profile);
+      const [strip, slim, overlay] = (["strip", "slim", "overlay"] as const).map((p) =>
+        monthArea(g, p),
+      );
+      if (!strip || !slim || !overlay) throw new Error("no area");
+      expect(slim.frame.h).toBeGreaterThan(strip.frame.h);
+      expect(overlay.frame.h).toBeGreaterThan(slim.frame.h);
+      // The label stays inside the page's safe area and, on the photos, inside them.
+      expect(slim.bottom).toBeLessThanOrEqual(g.height - g.safe + 0.01);
+      expect(overlay.bottom).toBeLessThanOrEqual(overlay.frame.y + overlay.frame.h);
+    }
+  });
+
+  test("puts the month on one photo, white and on a shade, when it goes on the photos", () => {
+    const label = { ...DEFAULT_MONTH_LABEL, show: "number_name" as const, year: true };
+    const layout = layoutCalendar(
+      input({
+        profile: calendarProfileSpec("a4", "print"),
+        settings: settings({ label: { ...label, placement: "overlay" } }),
+        months: Array.from({ length: 12 }, (_, i) =>
+          i === 0 ? [] : photos([[1.5, 0.75], [0.8, 1.5, 0.8], [1, 1, 1, 1], [0.7]][i % 4] ?? []),
+        ),
+      }),
+      measure,
+    );
+    const g = geometry(calendarProfileSpec("a4", "print"));
+    layout.pages.slice(1).forEach((page, i) => {
+      if (page.kind !== "content") throw new Error("not a month page");
+      const texts = page.boxes.filter((b) => b.kind === "text");
+      const shots = page.boxes.filter((b) => b.kind === "photo");
+      expect(texts.length).toBeGreaterThan(0);
+      if (i === 0) {
+        // No photos: an ordinary label.
+        for (const t of texts) expect(t.halo).toBeFalsy();
+        return;
+      }
+      // The photos cover the page into the bleed.
+      expect(Math.max(...shots.map((b) => b.y + b.h))).toBeCloseTo(g.height + g.bleed, 3);
+      for (const t of texts) expect(t.halo).toBe(true);
+      const left = Math.min(...texts.map((t) => t.x));
+      const right = Math.max(...texts.map((t) => t.x + t.width));
+      const top = Math.min(...texts.map((t) => t.y));
+      const bottom = Math.max(...texts.map((t) => t.y + t.line.height));
+      const under = shots.filter(
+        (b) => b.x <= left && right <= b.x + b.w && b.y <= top && bottom <= b.y + b.h,
+      );
+      expect(under.length).toBe(1);
+      expect(under[0]?.shade).toBeDefined();
+    });
   });
 });

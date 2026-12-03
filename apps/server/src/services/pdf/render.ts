@@ -356,7 +356,7 @@ function renderContent(
     if (box.kind === "rect") {
       roundedPath(doc, g.bleed + box.x, g.bleed + box.y, box.w, box.h, box.radii).fill(box.fill);
     } else if (box.kind === "text") {
-      drawLine(doc, g.bleed + box.x, g.bleed + box.y, box.line, box.width);
+      drawLine(doc, g.bleed + box.x, g.bleed + box.y, box.line, box.width, box.halo);
     } else {
       drawPhoto(doc, g, box, images.get(box.id), videos.get(box.id), true, page.side);
     }
@@ -409,6 +409,14 @@ function drawPhoto(
     } else {
       doc.image(image, x, y, { width: box.w, height: box.h });
     }
+  }
+  if (box.shade) {
+    // In page coordinates, so it runs on evenly across photos side by side.
+    const top = g.bleed + box.shade.top;
+    const bottom = g.bleed + box.shade.bottom;
+    const shade = doc.linearGradient(0, top, 0, bottom);
+    shade.stop(0, "#000000", 0).stop(0.45, "#000000", 0.22).stop(1, "#000000", 0.6);
+    doc.rect(x, top, box.w, bottom - top).fill(shade);
   }
   const caption = box.caption;
   if (caption) {

@@ -5,6 +5,7 @@ import {
   type CalendarSettings,
   calendarMonth,
   type MonthLabelStyle,
+  type MonthPlacement,
   monthName,
 } from "@sammelband/shared";
 import { calendarLocaleLabel } from "#lib/calendar.ts";
@@ -12,6 +13,7 @@ import SimpleSelect from "#lib/components/app/simple-select.svelte";
 import { Label } from "#lib/components/ui/label/index.ts";
 import { Switch } from "#lib/components/ui/switch/index.ts";
 import { m } from "#lib/paraglide/messages.js";
+import { cn } from "#lib/utils.ts";
 import CalendarStart from "./calendar-start.svelte";
 import MonthLabel from "./month-label.svelte";
 
@@ -34,6 +36,11 @@ const shows = [
   { value: "number_name", label: m.calendar_show_number_name() },
   { value: "number", label: m.calendar_show_number() },
   { value: "name", label: m.calendar_show_name() },
+];
+const placements = [
+  { value: "strip", label: m.calendar_placement_strip() },
+  { value: "slim", label: m.calendar_placement_slim() },
+  { value: "overlay", label: m.calendar_placement_overlay() },
 ];
 const fonts = [
   { value: "serif", label: m.calendar_font_serif() },
@@ -74,6 +81,16 @@ const names = $derived([
   <fieldset class="grid gap-4">
     <legend class="mb-2 text-sm font-medium">{m.calendar_label()}</legend>
     <div class="grid gap-4 sm:grid-cols-2">
+      <div class="grid gap-1.5 sm:col-span-2">
+        <Label class="text-xs text-muted-foreground">{m.calendar_placement()}</Label>
+        <SimpleSelect
+          label={m.calendar_placement()}
+          value={label.placement}
+          options={placements}
+          onchange={(v) => setLabel({ placement: v as MonthPlacement })}
+          class="w-full sm:w-80"
+        />
+      </div>
       <div class="grid gap-1.5">
         <Label class="text-xs text-muted-foreground">{m.calendar_label_show()}</Label>
         <SimpleSelect
@@ -139,12 +156,30 @@ const names = $derived([
     <div class="grid grid-cols-3 gap-3 sm:max-w-md" aria-hidden="true">
       {#each [0, 1, 2] as index (index)}
         <div
-          class="flex aspect-[210/297] flex-col overflow-hidden rounded-sm border bg-card shadow-xs"
+          class="relative flex aspect-[210/297] flex-col overflow-hidden rounded-sm border bg-card shadow-xs"
         >
-          <div class="m-[8%] mb-0 flex-1 rounded-sm bg-muted"></div>
-          <div class="flex h-[13%] items-center justify-center px-1 text-[0.8rem] leading-none">
-            <MonthLabel {settings} {index} class="justify-center text-center" />
-          </div>
+          {#if label.placement === "overlay"}
+            <div class="absolute inset-0 bg-muted">
+              <div
+                class="absolute inset-x-0 bottom-0 h-1/4 bg-linear-to-t from-black/60 to-transparent"
+              ></div>
+            </div>
+            <div
+              class="absolute inset-x-0 bottom-[5%] flex justify-center px-1 text-[0.7rem] leading-none"
+            >
+              <MonthLabel {settings} {index} onPhoto class="justify-center text-center" />
+            </div>
+          {:else}
+            <div class="m-[8%] mb-0 flex-1 rounded-sm bg-muted"></div>
+            <div
+              class={cn(
+                "flex items-center justify-center px-1 leading-none",
+                label.placement === "slim" ? "h-[8%] text-[0.65rem]" : "h-[13%] text-[0.8rem]",
+              )}
+            >
+              <MonthLabel {settings} {index} class="justify-center text-center" />
+            </div>
+          {/if}
         </div>
       {/each}
     </div>
