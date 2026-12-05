@@ -109,6 +109,9 @@ export type PhotoEdit = {
   crop: { x: number; y: number; w: number; h: number };
 };
 
+/** POST /api/photos/:id/trim: the part of a video to keep, in ms. */
+export type VideoTrim = { start_ms: number; end_ms: number };
+
 /** What an album item is. Videos are shown like photos, by a still frame (the poster). */
 export type MediaKind = "image" | "video";
 

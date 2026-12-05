@@ -189,6 +189,10 @@ export const ERRORS = {
   video_not_found: { status: 404, message: "Video not found" },
   video_not_ready: { status: 409, message: "This video is still being prepared" },
   not_a_video: { status: 400, message: "This is a photo, not a video" },
+  video_trim_too_short: {
+    status: 400,
+    message: "A trimmed video must be at least half a second long",
+  },
   file_too_large: {
     status: 413,
     message: (p: { maxMb: number }) => `Photos can be at most ${p.maxMb} MB`,

@@ -236,6 +236,30 @@ export function playableAsIs(info: VideoInfo): boolean {
   );
 }
 
+/**
+ * How long a conversion may take: generous even for a small server, but a file
+ * that makes ffmpeg hang must not block the queue for ever.
+ */
+const timeoutFor = (durationMs: number) => Math.max(60 * 60_000, durationMs * 10);
+
+/** The streams kept and how the MP4 is written: the same for every stored video. */
+const common = [
+  "-map",
+  "0:v:0",
+  "-map",
+  "0:a:0?",
+  "-map_metadata",
+  "-1",
+  "-movflags",
+  "+faststart",
+  "-f",
+  "mp4",
+];
+
+/** H.264 and AAC as stored (see the top of the file). */
+const encode = ["-c:v", "libx264", "-preset", PRESET, "-crf", String(CRF), "-profile:v", "high"];
+const encodeAudio = ["-c:a", "aac", "-b:a", AUDIO_BITRATE, "-ac", "2"];
+
 /** Store `source` as an MP4 at `out` (see the top of the file). */
 export async function convert(
   source: string,
@@ -243,21 +267,7 @@ export async function convert(
   info: VideoInfo,
   watch?: ConvertWatch,
 ): Promise<void> {
-  // Generous even for a small server, but a file that makes ffmpeg hang must
-  // not block the queue for ever.
-  const timeout = Math.max(60 * 60_000, info.durationMs * 10);
-  const common = [
-    "-map",
-    "0:v:0",
-    "-map",
-    "0:a:0?",
-    "-map_metadata",
-    "-1",
-    "-movflags",
-    "+faststart",
-    "-f",
-    "mp4",
-  ];
+  const timeout = timeoutFor(info.durationMs);
   if (playableAsIs(info)) {
     await run(
       "ffmpeg",
@@ -296,25 +306,49 @@ export async function convert(
       // Still needed next to the fps filter: for 30–31 fps and variable rates.
       "-fpsmax",
       String(MAX_FPS),
-      "-c:v",
-      "libx264",
-      "-preset",
-      PRESET,
-      "-crf",
-      String(CRF),
-      "-profile:v",
-      "high",
+      ...encode,
       ...colours,
-      "-c:a",
-      "aac",
-      "-b:a",
-      AUDIO_BITRATE,
-      "-ac",
-      "2",
+      ...encodeAudio,
       ...common,
       out,
     ],
     timeout,
+    watch,
+  );
+}
+
+/**
+ * Keep `startMs` to `endMs` of a stored video (already in the stored format),
+ * as a new one at `out`. Encoded again: copying would have to cut at key
+ * frames, seconds away from where the user cut.
+ */
+export async function trim(
+  source: string,
+  out: string,
+  startMs: number,
+  endMs: number,
+  watch?: ConvertWatch,
+): Promise<void> {
+  await run(
+    "ffmpeg",
+    [
+      "-v",
+      "error",
+      "-y",
+      "-ss",
+      (startMs / 1000).toFixed(3),
+      "-i",
+      source,
+      "-t",
+      ((endMs - startMs) / 1000).toFixed(3),
+      "-vf",
+      "format=yuv420p",
+      ...encode,
+      ...encodeAudio,
+      ...common,
+      out,
+    ],
+    timeoutFor(endMs - startMs),
     watch,
   );
 }
