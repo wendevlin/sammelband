@@ -2,6 +2,8 @@
 // The server's services return these types, the web app reads them. Rows of
 // signed-in endpoints may carry more columns (e.g. tenant_id) than listed here.
 
+import type { AlbumKind, CalendarSettings } from "./calendar";
+
 export type Role = "admin" | "user";
 
 export type User = {
@@ -73,6 +75,10 @@ export type Album = {
   cover_photo_id: string | null;
   /** Resolved cover image filename (explicit cover or first image). */
   cover_filename: string | null;
+  /** A photo book, or a calendar: twelve sections, one per month (calendar.ts). */
+  kind: AlbumKind;
+  /** Calendars only. */
+  calendar: CalendarSettings | null;
   created_by: string | null;
   created_at: number;
   updated_at: number;
@@ -237,7 +243,10 @@ export type ShareLinkInfo = {
 
 // --- Public links (GET /api/public/:token): trimmed rows, no user or tenant ids.
 
-export type SharedAlbum = Pick<Album, "id" | "title" | "description" | "short_id">;
+export type SharedAlbum = Pick<
+  Album,
+  "id" | "title" | "description" | "short_id" | "kind" | "calendar"
+>;
 export type SharedSection = Pick<Section, "id" | "sort_order" | "title" | "text" | "highlight">;
 export type SharedPhoto = Pick<
   Photo,

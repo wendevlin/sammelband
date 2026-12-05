@@ -1,5 +1,6 @@
 import type { Section } from "@sammelband/shared";
 import type { Section as SectionRow } from "../db/schema";
+import { toAlbum } from "../lib/albums";
 import { fail } from "../lib/errors";
 import { emitAlbumPatch } from "../lib/events";
 import { currentTenantId, tdb } from "../lib/tenant-context";
@@ -8,6 +9,8 @@ import * as imageService from "./image.service";
 // An album is a list of sections: title, Markdown text, a highlight flag and
 // the photos whose section_id points here. The editor keeps one empty section
 // at the end only in the browser; it's created here on its first input.
+// Calendars are the exception: their twelve months are created with the
+// album and can't be added, removed or moved.
 
 export type SectionFields = { title?: string; text?: string; highlight?: boolean };
 
@@ -35,6 +38,21 @@ export async function getSection(id: string): Promise<Section | null> {
   return row ? toSection(row) : null;
 }
 
+/**
+ * Calendars keep their twelve months: no section is added, removed or moved.
+ * `missingOk`: an album that isn't there (here) passes, for callers that
+ * quietly change nothing then.
+ */
+async function requireBook(albumId: string, missingOk = false): Promise<void> {
+  const album = await tdb()
+    .selectFrom("albums")
+    .select("kind")
+    .where("id", "=", albumId)
+    .executeTakeFirst();
+  if (!album && !missingOk) throw fail("album_not_found");
+  if (album?.kind === "calendar") throw fail("calendar_months_fixed");
+}
+
 async function mustGet(id: string): Promise<Section> {
   const section = await getSection(id);
   if (!section) throw fail("section_not_found");
@@ -47,12 +65,7 @@ export async function createSection(input: {
   fields?: SectionFields;
   beforeId?: string;
 }): Promise<Section> {
-  const album = await tdb()
-    .selectFrom("albums")
-    .select("id")
-    .where("id", "=", input.albumId)
-    .executeTakeFirst();
-  if (!album) throw fail("album_not_found");
+  await requireBook(input.albumId);
 
   const id = Bun.randomUUIDv7();
   const now = Date.now();
@@ -113,6 +126,7 @@ export async function updateSection(id: string, fields: SectionFields): Promise<
 /** Delete a section with its photos (and their files, unless used elsewhere). */
 export async function deleteSection(id: string): Promise<void> {
   const section = await mustGet(id);
+  await requireBook(section.album_id);
   const removedPhotos = await imageService.deletePhotosBySection(id);
   await tdb().deleteFrom("sections").where("id", "=", id).execute();
   await imageService.albumChanged(section.album_id);
@@ -121,11 +135,13 @@ export async function deleteSection(id: string): Promise<void> {
     removedPhotos,
     // The cover may have been one of the removed photos (cleared by a trigger).
     ...(removedPhotos.length > 0 && {
-      album: await tdb()
-        .selectFrom("albums")
-        .selectAll()
-        .where("id", "=", section.album_id)
-        .executeTakeFirstOrThrow(),
+      album: toAlbum(
+        await tdb()
+          .selectFrom("albums")
+          .selectAll()
+          .where("id", "=", section.album_id)
+          .executeTakeFirstOrThrow(),
+      ),
     }),
   });
 }
@@ -134,6 +150,7 @@ export async function reorderSections(
   albumId: string,
   order: { id: string; sortOrder: number }[],
 ): Promise<void> {
+  await requireBook(albumId, true);
   const now = Date.now();
   await tdb()
     .transaction()

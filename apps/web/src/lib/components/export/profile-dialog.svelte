@@ -1,5 +1,6 @@
 <script lang="ts">
 import {
+  CALENDAR_PAGES,
   EXPORT_PURPOSES,
   type ExportProfile,
   type ExportProfileSpec,
@@ -39,6 +40,8 @@ let {
 type CoverMode = ExportProfileSpec["cover"]["mode"];
 type Draft = {
   name: string;
+  /** Not changed here: decided by the profile it starts from. */
+  kind: ExportProfileSpec["kind"];
   purpose: ExportPurpose;
   pageWidthMm: number | null;
   pageHeightMm: number | null;
@@ -67,6 +70,7 @@ function toDraft(name: string, s: ExportProfileSpec): Draft {
   const spine = c?.spine;
   return {
     name,
+    kind: s.kind,
     purpose: s.purpose,
     pageWidthMm: s.pageWidthMm,
     pageHeightMm: s.pageHeightMm,
@@ -98,7 +102,26 @@ const optional = (v: number | null | undefined) =>
   typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : null;
 
 function toSpec(d: Draft): ExportProfileSpec {
+  if (d.kind === "calendar") {
+    // A calendar is a front and twelve single pages: only the page itself is set here.
+    return {
+      kind: "calendar",
+      purpose: d.purpose,
+      pageWidthMm: n(d.pageWidthMm, 0),
+      pageHeightMm: n(d.pageHeightMm, 0),
+      bleedMm: n(d.bleedMm, 0),
+      dpi: Math.round(n(d.dpi, 300)),
+      edgeToEdge: d.edgeToEdge,
+      layout: "single",
+      firstPageRight: false,
+      pages: { min: CALENDAR_PAGES, max: CALENDAR_PAGES, step: 1 },
+      gutterMm: 0,
+      logo: false,
+      cover: { mode: "pages" },
+    };
+  }
   return {
+    kind: "book",
     purpose: d.purpose,
     pageWidthMm: n(d.pageWidthMm, 0),
     pageHeightMm: n(d.pageHeightMm, 0),
@@ -136,6 +159,7 @@ let busy = $state(false);
 
 function EMPTY_SPEC(): ExportProfileSpec {
   return {
+    kind: "book",
     purpose: "print",
     pageWidthMm: 210,
     pageHeightMm: 297,
@@ -212,21 +236,25 @@ const spines = [
             class="w-full"
           />
         </div>
-        <div class="grid gap-1.5">
-          <Label>{m.profile_field_layout()}</Label>
-          <SimpleSelect
-            label={m.profile_field_layout()}
-            value={draft.layout}
-            options={layouts}
-            onchange={(v) => {
-              draft.layout = v as Draft["layout"];
-              // Spreads come in pairs.
-              if (draft.layout === "spread" && (draft.step ?? 1) % 2 === 1)
-                draft.step = (draft.step ?? 1) * 2;
-            }}
-            class="w-full"
-          />
-        </div>
+        {#if draft.kind === "calendar"}
+          <p class="self-end text-xs text-muted-foreground">{m.profile_calendar_note()}</p>
+        {:else}
+          <div class="grid gap-1.5">
+            <Label>{m.profile_field_layout()}</Label>
+            <SimpleSelect
+              label={m.profile_field_layout()}
+              value={draft.layout}
+              options={layouts}
+              onchange={(v) => {
+                draft.layout = v as Draft["layout"];
+                // Spreads come in pairs.
+                if (draft.layout === "spread" && (draft.step ?? 1) % 2 === 1)
+                  draft.step = (draft.step ?? 1) * 2;
+              }}
+              class="w-full"
+            />
+          </div>
+        {/if}
       </div>
 
       <fieldset class="grid gap-3">
@@ -271,125 +299,129 @@ const spines = [
             <Switch id="profile-first-right" bind:checked={draft.firstPageRight} />
           </div>
         {/if}
-        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {@render number(
-            "profile-gutter",
-            m.profile_field_gutter(),
-            draft.gutterMm,
-            (v) => (draft.gutterMm = v),
-            0.1,
-          )}
-        </div>
-        <p class="text-xs text-muted-foreground">{m.profile_field_gutter_hint()}</p>
-      </fieldset>
-
-      <fieldset class="grid gap-3">
-        <legend class="mb-1 text-sm font-medium">{m.profile_field_pages()}</legend>
-        <div class="grid grid-cols-3 gap-3">
-          {@render number(
-            "profile-min",
-            m.profile_field_min(),
-            draft.min,
-            (v) => (draft.min = v),
-            1,
-            true,
-          )}
-          {@render number(
-            "profile-max",
-            m.profile_field_max(),
-            draft.max,
-            (v) => (draft.max = v),
-            1,
-            true,
-          )}
-          {@render number(
-            "profile-step",
-            m.profile_field_step(),
-            draft.step,
-            (v) => (draft.step = v),
-            1,
-          )}
-        </div>
-        <p class="text-xs text-muted-foreground">{m.profile_field_pages_hint()}</p>
-      </fieldset>
-
-      <fieldset class="grid gap-3">
-        <legend class="mb-1 text-sm font-medium">{m.profile_field_cover()}</legend>
-        <SimpleSelect
-          label={m.profile_field_cover()}
-          value={draft.cover}
-          options={covers}
-          onchange={(v) => (draft.cover = v as CoverMode)}
-          class="w-full"
-        />
-        {#if draft.cover === "separate"}
-          <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {#if draft.kind !== "calendar"}
+          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {@render number(
-              "profile-panel-width",
-              m.profile_field_panel_width(),
-              draft.panelWidthMm,
-              (v) => (draft.panelWidthMm = v),
-              0.1,
-            )}
-            {@render number(
-              "profile-panel-height",
-              m.profile_field_panel_height(),
-              draft.panelHeightMm,
-              (v) => (draft.panelHeightMm = v),
-              0.1,
-            )}
-            {@render number(
-              "profile-cover-bleed",
-              m.profile_field_cover_bleed(),
-              draft.coverBleedMm,
-              (v) => (draft.coverBleedMm = v),
+              "profile-gutter",
+              m.profile_field_gutter(),
+              draft.gutterMm,
+              (v) => (draft.gutterMm = v),
               0.1,
             )}
           </div>
-          <div class="grid gap-1.5">
-            <Label>{m.profile_field_spine()}</Label>
-            <SimpleSelect
-              label={m.profile_field_spine()}
-              value={draft.spine}
-              options={spines}
-              onchange={(v) => (draft.spine = v as Draft["spine"])}
-              class="w-full"
-            />
+          <p class="text-xs text-muted-foreground">{m.profile_field_gutter_hint()}</p>
+        {/if}
+      </fieldset>
+
+      {#if draft.kind !== "calendar"}
+        <fieldset class="grid gap-3">
+          <legend class="mb-1 text-sm font-medium">{m.profile_field_pages()}</legend>
+          <div class="grid grid-cols-3 gap-3">
+            {@render number(
+              "profile-min",
+              m.profile_field_min(),
+              draft.min,
+              (v) => (draft.min = v),
+              1,
+              true,
+            )}
+            {@render number(
+              "profile-max",
+              m.profile_field_max(),
+              draft.max,
+              (v) => (draft.max = v),
+              1,
+              true,
+            )}
+            {@render number(
+              "profile-step",
+              m.profile_field_step(),
+              draft.step,
+              (v) => (draft.step = v),
+              1,
+            )}
           </div>
-          <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {#if draft.spine === "fixed"}
+          <p class="text-xs text-muted-foreground">{m.profile_field_pages_hint()}</p>
+        </fieldset>
+
+        <fieldset class="grid gap-3">
+          <legend class="mb-1 text-sm font-medium">{m.profile_field_cover()}</legend>
+          <SimpleSelect
+            label={m.profile_field_cover()}
+            value={draft.cover}
+            options={covers}
+            onchange={(v) => (draft.cover = v as CoverMode)}
+            class="w-full"
+          />
+          {#if draft.cover === "separate"}
+            <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
               {@render number(
-                "profile-spine-fixed",
-                m.profile_field_spine_width(),
-                draft.spineFixedMm,
-                (v) => (draft.spineFixedMm = v),
-                0.1,
-              )}
-            {:else}
-              {@render number(
-                "profile-spine-base",
-                m.profile_field_spine_base(),
-                draft.spineBaseMm,
-                (v) => (draft.spineBaseMm = v),
+                "profile-panel-width",
+                m.profile_field_panel_width(),
+                draft.panelWidthMm,
+                (v) => (draft.panelWidthMm = v),
                 0.1,
               )}
               {@render number(
-                "profile-spine-per-page",
-                m.profile_field_spine_per_page(),
-                draft.spinePerPageMm,
-                (v) => (draft.spinePerPageMm = v),
-                0.001,
+                "profile-panel-height",
+                m.profile_field_panel_height(),
+                draft.panelHeightMm,
+                (v) => (draft.panelHeightMm = v),
+                0.1,
               )}
-            {/if}
-          </div>
-        {/if}
-        {#if draft.cover !== "none"}
-          <div class="flex items-center justify-between gap-4">
-            <Label for="profile-logo">{m.profile_field_logo()}</Label>
-            <Switch id="profile-logo" bind:checked={draft.logo} />
-          </div>
-        {/if}
-      </fieldset>
+              {@render number(
+                "profile-cover-bleed",
+                m.profile_field_cover_bleed(),
+                draft.coverBleedMm,
+                (v) => (draft.coverBleedMm = v),
+                0.1,
+              )}
+            </div>
+            <div class="grid gap-1.5">
+              <Label>{m.profile_field_spine()}</Label>
+              <SimpleSelect
+                label={m.profile_field_spine()}
+                value={draft.spine}
+                options={spines}
+                onchange={(v) => (draft.spine = v as Draft["spine"])}
+                class="w-full"
+              />
+            </div>
+            <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {#if draft.spine === "fixed"}
+                {@render number(
+                  "profile-spine-fixed",
+                  m.profile_field_spine_width(),
+                  draft.spineFixedMm,
+                  (v) => (draft.spineFixedMm = v),
+                  0.1,
+                )}
+              {:else}
+                {@render number(
+                  "profile-spine-base",
+                  m.profile_field_spine_base(),
+                  draft.spineBaseMm,
+                  (v) => (draft.spineBaseMm = v),
+                  0.1,
+                )}
+                {@render number(
+                  "profile-spine-per-page",
+                  m.profile_field_spine_per_page(),
+                  draft.spinePerPageMm,
+                  (v) => (draft.spinePerPageMm = v),
+                  0.001,
+                )}
+              {/if}
+            </div>
+          {/if}
+          {#if draft.cover !== "none"}
+            <div class="flex items-center justify-between gap-4">
+              <Label for="profile-logo">{m.profile_field_logo()}</Label>
+              <Switch id="profile-logo" bind:checked={draft.logo} />
+            </div>
+          {/if}
+        </fieldset>
+      {/if}
 
       <fieldset class="grid gap-2">
         <legend class="mb-1 text-sm font-medium">{m.profile_preview()}</legend>

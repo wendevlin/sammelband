@@ -1,4 +1,4 @@
-import { EXPORT_PURPOSES } from "@sammelband/shared";
+import { ALBUM_KINDS, EXPORT_PURPOSES } from "@sammelband/shared";
 import { Hono } from "hono";
 import { z } from "zod";
 import { exportProfileSpecSchema, profileNameSchema } from "../../lib/export-profile-schema";
@@ -18,12 +18,11 @@ export const adminExportProfileRoutes = new Hono<AuthEnv>()
   .put(
     "/purposes/:purpose/enabled",
     validate("param", z.object({ purpose: z.enum(EXPORT_PURPOSES) })),
-    validate("json", z.object({ enabled: z.boolean() })),
+    // `kind`: only the photo book or the calendar profiles of the purpose.
+    validate("json", z.object({ enabled: z.boolean(), kind: z.enum(ALBUM_KINDS).optional() })),
     async (c) => {
-      await profileService.setPurposeEnabled(
-        c.req.valid("param").purpose,
-        c.req.valid("json").enabled,
-      );
+      const { enabled, kind } = c.req.valid("json");
+      await profileService.setPurposeEnabled(c.req.valid("param").purpose, enabled, kind);
       return c.json({ ok: true });
     },
   )

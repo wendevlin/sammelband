@@ -1,5 +1,6 @@
 import type { FolderContents, FolderTile, LibraryContents, SortMode } from "@sammelband/shared";
 import type { Album, Folder } from "../db/schema";
+import { toAlbum } from "../lib/albums";
 import { fail, must } from "../lib/errors";
 import { emit, topics } from "../lib/events";
 import { currentTenantId, tdb } from "../lib/tenant-context";
@@ -217,7 +218,7 @@ async function childrenOf(parentId: string | null) {
     .selectAll()
     .where("folder_id", parentId === null ? "is" : "=", parentId)
     .execute();
-  return { folders, albums };
+  return { folders, albums: albums.map(toAlbum) };
 }
 
 /** A container's contents in `userId`'s order (null: the default order). */

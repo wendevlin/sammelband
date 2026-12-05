@@ -13,6 +13,7 @@ import PromptDialog from "#lib/components/dialogs/prompt-dialog.svelte";
 import AlbumCard from "#lib/components/library/album-card.svelte";
 import FolderCard from "#lib/components/library/folder-card.svelte";
 import MoveMenuItems from "#lib/components/library/move-menu-items.svelte";
+import NewAlbumDialog from "#lib/components/library/new-album-dialog.svelte";
 import ShareButton from "#lib/components/share/share-button.svelte";
 import * as Breadcrumb from "#lib/components/ui/breadcrumb/index.ts";
 import { Button } from "#lib/components/ui/button/index.ts";
@@ -275,14 +276,6 @@ let deleteOpen = $state(false);
 const createFolder = (name: string) =>
   attempt(() => post("/folders", { name, parentId: folder?.id ?? null })).then(Boolean);
 
-async function createAlbum(title: string) {
-  const album = await attempt(() =>
-    post<Album>("/albums", { title, folderId: folder?.id ?? null }),
-  );
-  if (album) await goto(albumPath(album, "/edit"));
-  return Boolean(album);
-}
-
 const renameFolder = (name: string) =>
   renameTarget
     ? attempt(() => patch(`/folders/${renameTarget?.id}`, { name })).then(Boolean)
@@ -535,12 +528,10 @@ const deleteFolder = () =>
   submitLabel={m.common_create()}
   onsubmit={createFolder}
 />
-<PromptDialog
+<NewAlbumDialog
   bind:open={newAlbumOpen}
-  title={m.album_new()}
-  label={m.common_title()}
-  submitLabel={m.common_create()}
-  onsubmit={createAlbum}
+  folderId={folder?.id ?? null}
+  oncreated={(album) => goto(albumPath(album, "/edit"))}
 />
 <PromptDialog
   bind:open={renameOpen}

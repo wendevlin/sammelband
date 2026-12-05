@@ -19,6 +19,8 @@ export const FONT_FILES = {
   bodyBold: "@expo-google-fonts/noto-sans/600SemiBold/NotoSans_600SemiBold.ttf",
   bodyBoldItalic: "@expo-google-fonts/noto-sans/600SemiBold_Italic/NotoSans_600SemiBold_Italic.ttf",
   heading: "@expo-google-fonts/playfair-display/400Regular/PlayfairDisplay_400Regular.ttf",
+  /** Calendars' month labels, when bold. */
+  headingBold: "@expo-google-fonts/playfair-display/700Bold/PlayfairDisplay_700Bold.ttf",
   headingItalic:
     "@expo-google-fonts/playfair-display/400Regular_Italic/PlayfairDisplay_400Regular_Italic.ttf",
 } as const;

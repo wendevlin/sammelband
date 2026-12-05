@@ -93,6 +93,8 @@ const publicAlbum = (a: SharedAlbum): SharedAlbum => ({
   title: a.title,
   description: a.description,
   short_id: a.short_id,
+  kind: a.kind,
+  calendar: a.calendar,
 });
 
 /**

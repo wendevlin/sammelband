@@ -3,19 +3,23 @@ import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
 import type { ExportWarning } from "@sammelband/shared";
 import { m } from "#lib/paraglide/messages.js";
 
-/** How a PDF came out: blank pages added, photos cropped a lot. */
+/** How a PDF came out: blank pages added, photos cropped a lot, calendar months without photos. */
 let { warnings }: { warnings: ExportWarning[] } = $props();
+
+const MESSAGES: Record<
+  ExportWarning["code"],
+  [(p: { count: number }) => string, (p: { count: number }) => string]
+> = {
+  blank_pages: [m.export_warning_blank_pages_one, m.export_warning_blank_pages_other],
+  photos_cropped: [m.export_warning_photos_cropped_one, m.export_warning_photos_cropped_other],
+  empty_months: [m.export_warning_empty_months_one, m.export_warning_empty_months_other],
+  photos_left_out: [m.export_warning_photos_left_out_one, m.export_warning_photos_left_out_other],
+};
 
 function text(w: ExportWarning): string {
   const { count } = w.params;
-  if (w.code === "blank_pages") {
-    return count === 1
-      ? m.export_warning_blank_pages_one({ count })
-      : m.export_warning_blank_pages_other({ count });
-  }
-  return count === 1
-    ? m.export_warning_photos_cropped_one({ count })
-    : m.export_warning_photos_cropped_other({ count });
+  const [one, other] = MESSAGES[w.code];
+  return count === 1 ? one({ count }) : other({ count });
 }
 </script>
 

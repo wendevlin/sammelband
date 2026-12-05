@@ -1,4 +1,5 @@
 <script lang="ts">
+import CalendarDays from "@lucide/svelte/icons/calendar-days";
 import EllipsisVertical from "@lucide/svelte/icons/ellipsis-vertical";
 import ImageIcon from "@lucide/svelte/icons/image";
 import type { Album } from "@sammelband/shared";
@@ -12,6 +13,7 @@ import { m } from "#lib/paraglide/messages.js";
 type CardAlbum = Pick<Album, "title" | "short_id"> & {
   cover_filename?: string | null;
   slug?: string;
+  kind?: Album["kind"];
 };
 
 /**
@@ -39,8 +41,20 @@ const images = imageUrls();
         >
       {:else}
         <div class="flex size-full items-center justify-center text-muted-foreground/60">
-          <ImageIcon class="size-8" />
+          {#if album.kind === "calendar"}
+            <CalendarDays class="size-8" />
+          {:else}
+            <ImageIcon class="size-8" />
+          {/if}
         </div>
+      {/if}
+      {#if album.kind === "calendar" && album.cover_filename}
+        <span
+          class="absolute top-2 left-2 flex items-center gap-1 rounded-full bg-background/85 px-2 py-0.5 text-xs font-medium shadow-xs backdrop-blur-sm"
+        >
+          <CalendarDays class="size-3.5" />
+          {m.calendar_badge()}
+        </span>
       {/if}
     </div>
   </a>

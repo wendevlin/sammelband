@@ -115,7 +115,11 @@ const crumbHref = (i: number, id: string) =>
       </div>
       <div class="mt-10">
         <!-- Public rows carry only what rendering needs. -->
-        <AlbumContent sections={view.sections as Section[]} photos={view.photos as Photo[]} />
+        <AlbumContent
+          sections={view.sections as Section[]}
+          photos={view.photos as Photo[]}
+          calendar={view.album.calendar}
+        />
       </div>
     </article>
   {:else}

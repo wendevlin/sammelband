@@ -68,7 +68,14 @@ describe("share links", () => {
     expect(view.status === "ok" && view.kind === "album" && view.album.title).toBe("Inside");
     if (view.status === "ok" && view.kind === "album") {
       expect(view.photos.map((p) => p.filename)).toEqual([inside.filename]);
-      expect(Object.keys(view.album).sort()).toEqual(["description", "id", "short_id", "title"]);
+      expect(Object.keys(view.album).sort()).toEqual([
+        "calendar",
+        "description",
+        "id",
+        "kind",
+        "short_id",
+        "title",
+      ]);
       expect(JSON.stringify(view)).not.toContain(user.id);
     }
 

@@ -2,11 +2,12 @@
 import ChevronDown from "@lucide/svelte/icons/chevron-down";
 import GripVertical from "@lucide/svelte/icons/grip-vertical";
 import Trash from "@lucide/svelte/icons/trash-2";
-import type { Photo, Section } from "@sammelband/shared";
+import type { CalendarSettings, Photo, Section } from "@sammelband/shared";
 import { onDestroy } from "svelte";
 import { getAlbumState } from "#lib/album-state.svelte.ts";
 import { ApiError, del, patch, post } from "#lib/api.ts";
 import { attempt } from "#lib/attempt.ts";
+import MonthLabel from "#lib/components/calendar/month-label.svelte";
 import { Button } from "#lib/components/ui/button/index.ts";
 import { Input } from "#lib/components/ui/input/index.ts";
 import { Switch } from "#lib/components/ui/switch/index.ts";
@@ -24,10 +25,14 @@ type Fields = { title: string; text: string; highlight: boolean };
  * type. Without `section` it's an empty section (at the end, or inserted
  * between others), which exists only here until its first input or upload
  * creates it.
+ *
+ * A calendar month (`month`) has only its label and photos: no title, text
+ * or highlight, and it is never moved or deleted.
  */
 let {
   albumId,
   section,
+  month,
   photos,
   anchor,
   focusTitle = 0,
@@ -42,6 +47,8 @@ let {
 }: {
   albumId: string;
   section: Section | null;
+  /** A calendar month: the calendar's settings and the month's place (0–11). */
+  month?: { settings: CalendarSettings; index: number };
   photos: Photo[];
   /** For an inserted empty section: the section it's created before (asked then). */
   anchor?: () => string | null;
@@ -223,7 +230,12 @@ const summary = $derived.by(() => {
         <ChevronDown class={cn("size-4 transition-transform", collapsed && "-rotate-90")} />
       </button>
     {/if}
-    {#if section}
+    {#if month}
+      <h3 class="flex-1 px-2 text-xl">
+        <MonthLabel settings={month.settings} index={month.index} />
+      </h3>
+    {/if}
+    {#if section && !month}
       <button
         type="button"
         aria-label={m.section_drag()}
@@ -241,36 +253,40 @@ const summary = $derived.by(() => {
         <GripVertical class="size-4" />
       </button>
     {/if}
-    <Input
-      bind:ref={titleInput}
-      class="h-9 flex-1 border-transparent bg-transparent px-2 font-heading text-xl shadow-none md:text-xl focus-visible:border-input dark:bg-transparent"
-      placeholder={m.section_title_placeholder()}
-      aria-label={m.section_title_placeholder()}
-      maxlength={500}
-      value={title}
-      oninput={(e) => change({ title: e.currentTarget.value })}
-      onblur={flush}
-    />
+    {#if !month}
+      <Input
+        bind:ref={titleInput}
+        class="h-9 flex-1 border-transparent bg-transparent px-2 font-heading text-xl shadow-none md:text-xl focus-visible:border-input dark:bg-transparent"
+        placeholder={m.section_title_placeholder()}
+        aria-label={m.section_title_placeholder()}
+        maxlength={500}
+        value={title}
+        oninput={(e) => change({ title: e.currentTarget.value })}
+        onblur={flush}
+      />
+    {/if}
     {#if pending}
       <span class="text-xs text-muted-foreground">{m.common_saving()}</span>
     {/if}
-    <div class="flex items-center gap-2 text-sm text-muted-foreground">
-      <Switch
-        id={highlightId}
-        aria-label={m.section_highlight()}
-        checked={highlight}
-        onCheckedChange={(checked) => change({ highlight: checked }, 0)}
-      />
-      <label for={highlightId} class="hidden sm:inline">{m.section_highlight()}</label>
-    </div>
-    {#if section}
-      <Button variant="ghost" size="icon-sm" aria-label={m.section_delete()} onclick={ondelete}>
-        <Trash />
-      </Button>
-    {:else if ondiscard && !createdId}
-      <Button variant="ghost" size="icon-sm" aria-label={m.section_delete()} onclick={discard}>
-        <Trash />
-      </Button>
+    {#if !month}
+      <div class="flex items-center gap-2 text-sm text-muted-foreground">
+        <Switch
+          id={highlightId}
+          aria-label={m.section_highlight()}
+          checked={highlight}
+          onCheckedChange={(checked) => change({ highlight: checked }, 0)}
+        />
+        <label for={highlightId} class="hidden sm:inline">{m.section_highlight()}</label>
+      </div>
+      {#if section}
+        <Button variant="ghost" size="icon-sm" aria-label={m.section_delete()} onclick={ondelete}>
+          <Trash />
+        </Button>
+      {:else if ondiscard && !createdId}
+        <Button variant="ghost" size="icon-sm" aria-label={m.section_delete()} onclick={discard}>
+          <Trash />
+        </Button>
+      {/if}
     {/if}
   </div>
 
@@ -285,14 +301,16 @@ const summary = $derived.by(() => {
         {summary}
       </button>
     {:else}
-      <MarkdownEditor
-        placeholder={section || createdId ? m.section_text_placeholder() : m.section_new()}
-        value={text}
-        onchange={(markdown) => change({ text: markdown })}
-        onblur={flush}
-      />
+      {#if !month}
+        <MarkdownEditor
+          placeholder={section || createdId ? m.section_text_placeholder() : m.section_new()}
+          value={text}
+          onchange={(markdown) => change({ text: markdown })}
+          onblur={flush}
+        />
+      {/if}
 
-      <div class="mt-3">
+      <div class={cn(!month && "mt-3")}>
         <GalleryPhotos {sectionId} {photos} ensureSection={() => ensureId()} />
       </div>
     {/if}

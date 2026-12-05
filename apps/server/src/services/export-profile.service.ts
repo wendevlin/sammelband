@@ -1,4 +1,5 @@
 import {
+  type AlbumKind,
   BUILTIN_PROFILES,
   builtinProfile,
   type ExportProfile,
@@ -215,16 +216,25 @@ export async function setEnabled(id: string, enabled: boolean): Promise<void> {
   changed();
 }
 
-/** Switch every profile of a purpose (print shop, home, screen) on or off. */
-export async function setPurposeEnabled(purpose: ExportPurpose, enabled: boolean): Promise<void> {
+/**
+ * Switch every profile of a purpose (print shop, home, screen) on or off: of
+ * one kind (photo books or calendars), or of both.
+ */
+export async function setPurposeEnabled(
+  purpose: ExportPurpose,
+  enabled: boolean,
+  kind?: AlbumKind,
+): Promise<void> {
+  const matches = (spec: ExportProfileSpec | null) =>
+    spec?.purpose === purpose && (kind === undefined || spec.kind === kind);
   await changeDisabledBuiltins((ids) => {
     for (const p of BUILTIN_PROFILES) {
-      if (p.spec.purpose !== purpose) continue;
+      if (!matches(p.spec)) continue;
       if (enabled) ids.delete(p.id);
       else ids.add(p.id);
     }
   });
-  const own = (await ownRows()).filter((row) => parseSpec(row.spec)?.purpose === purpose);
+  const own = (await ownRows()).filter((row) => matches(parseSpec(row.spec)));
   if (own.length > 0) {
     await tdb()
       .updateTable("export_profiles")

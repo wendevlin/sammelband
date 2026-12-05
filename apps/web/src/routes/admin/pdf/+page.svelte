@@ -4,6 +4,7 @@ import Pencil from "@lucide/svelte/icons/pencil";
 import Plus from "@lucide/svelte/icons/plus";
 import Trash from "@lucide/svelte/icons/trash-2";
 import {
+  type AlbumKind,
   EXPORT_PURPOSES,
   type ExportProfile,
   type ExportProfileSpec,
@@ -51,8 +52,9 @@ async function savePdfExport(enabled: boolean) {
   savingPdfExport = false;
 }
 
-const byPurpose = (p: ExportPurpose) => data.profiles.filter((x) => x.spec.purpose === p);
-const purposeOn = (p: ExportPurpose) => byPurpose(p).some((x) => x.enabled);
+const byPurpose = (p: ExportPurpose, kind: AlbumKind) =>
+  data.profiles.filter((x) => x.spec.purpose === p && x.spec.kind === kind);
+const purposeOn = (p: ExportPurpose, kind: AlbumKind) => byPurpose(p, kind).some((x) => x.enabled);
 
 let busy = $state(false);
 async function toggle(x: ExportProfile, enabled: boolean) {
@@ -67,10 +69,13 @@ async function toggle(x: ExportProfile, enabled: boolean) {
   busy = false;
 }
 
-async function togglePurpose(p: ExportPurpose, enabled: boolean) {
+async function togglePurpose(p: ExportPurpose, kind: AlbumKind, enabled: boolean) {
   busy = true;
   await attempt(() =>
-    api(`/admin/export-profiles/purposes/${p}/enabled`, { method: "PUT", body: { enabled } }),
+    api(`/admin/export-profiles/purposes/${p}/enabled`, {
+      method: "PUT",
+      body: { enabled, kind },
+    }),
   );
   await invalidate("app:export-profiles");
   busy = false;
@@ -94,8 +99,10 @@ function duplicate(x: ExportProfile) {
   dialogOpen = true;
 }
 
-function create() {
-  const base = data.profiles.find((x) => x.id === "print:a4-landscape") ?? data.profiles[0];
+function create(kind: AlbumKind) {
+  const baseId = kind === "calendar" ? "calendar-print:a4" : "print:a4-landscape";
+  const base =
+    data.profiles.find((x) => x.id === baseId) ?? data.profiles.find((x) => x.spec.kind === kind);
   if (!base) return;
   editing = { id: null, name: "", spec: base.spec };
   dialogOpen = true;
@@ -139,15 +146,30 @@ async function remove() {
     </Card.Content>
   </Card.Root>
 
+  {@render profileList(
+    "book",
+    m.admin_pdf_profiles_title(),
+    m.admin_pdf_profiles_description(),
+    m.admin_pdf_profile_new(),
+  )}
+  {@render profileList(
+    "calendar",
+    m.admin_pdf_calendar_title(),
+    m.admin_pdf_calendar_description(),
+    m.admin_pdf_calendar_new(),
+  )}
+</div>
+
+{#snippet profileList(kind: AlbumKind, title: string, description: string, newLabel: string)}
   <div class="flex flex-wrap items-end justify-between gap-3">
     <div>
-      <h2 class="font-heading text-lg">{m.admin_pdf_profiles_title()}</h2>
-      <p class="text-sm text-muted-foreground">{m.admin_pdf_profiles_description()}</p>
-      {#if !pdfExport}
+      <h2 class="font-heading text-lg">{title}</h2>
+      <p class="text-sm text-muted-foreground">{description}</p>
+      {#if !pdfExport && kind === "book"}
         <p class="mt-1 text-sm text-muted-foreground">{m.admin_pdf_export_off_note()}</p>
       {/if}
     </div>
-    <Button variant="outline" onclick={create}><Plus /> {m.admin_pdf_profile_new()}</Button>
+    <Button variant="outline" onclick={() => create(kind)}><Plus /> {newLabel}</Button>
   </div>
 
   {#each EXPORT_PURPOSES as p (p)}
@@ -155,15 +177,15 @@ async function remove() {
       <Card.Header class="flex flex-row items-start justify-between gap-4">
         <Card.Title>{purposeLabel(p)}</Card.Title>
         <Switch
-          checked={purposeOn(p)}
+          checked={purposeOn(p, kind)}
           disabled={busy}
           aria-label={m.admin_pdf_purpose_switch({ purpose: purposeLabel(p) })}
-          onCheckedChange={(on) => togglePurpose(p, on)}
+          onCheckedChange={(on) => togglePurpose(p, kind, on)}
         />
       </Card.Header>
       <Card.Content>
         <ul class="divide-y">
-          {#each byPurpose(p) as x (x.id)}
+          {#each byPurpose(p, kind) as x (x.id)}
             <li class="flex items-center gap-3 py-2.5">
               <div class="min-w-0 flex-1">
                 <p class="flex items-center gap-2 text-sm font-medium">
@@ -219,7 +241,7 @@ async function remove() {
       </Card.Content>
     </Card.Root>
   {/each}
-</div>
+{/snippet}
 
 {#if editing}
   <ProfileDialog

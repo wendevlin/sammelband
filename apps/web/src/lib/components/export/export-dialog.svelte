@@ -3,7 +3,12 @@ import BookOpen from "@lucide/svelte/icons/book-open";
 import Download from "@lucide/svelte/icons/download";
 import Monitor from "@lucide/svelte/icons/monitor";
 import Printer from "@lucide/svelte/icons/printer";
-import { type AlbumExport, type ExportPurpose, sheetCount } from "@sammelband/shared";
+import {
+  type AlbumExport,
+  type AlbumKind,
+  type ExportPurpose,
+  sheetCount,
+} from "@sammelband/shared";
 import { type AlbumExports, exportUrl } from "#lib/album-exports.svelte.ts";
 import { post } from "#lib/api.ts";
 import { attempt } from "#lib/attempt.ts";
@@ -23,17 +28,20 @@ import { previewSize, profileLabel, profileSummary, purposeLabel } from "./forma
  * or a print service's) and captions, then follow the progress. The PDF is
  * made in the background, so the dialog can be closed at any time; the
  * export stays in the album's list of exports. Only the profiles the admins
- * switched on are offered; the last one used is remembered on this device.
+ * switched on are offered, and only those for the album's kind (photo book
+ * or calendar); the last one used is remembered on this device.
  */
 let {
   open = $bindable(false),
   albumId,
+  kind = "book",
   exports,
   profiles,
   onshowall,
 }: {
   open?: boolean;
   albumId: string;
+  kind?: AlbumKind;
   exports: AlbumExports;
   /** The print profiles that can be used (kept current by the album page). */
   profiles: ExportProfiles;
@@ -47,7 +55,13 @@ const PURPOSE_CHOICES = [
   { id: "screen", icon: Monitor, hint: m.export_purpose_screen_hint },
 ] as const;
 
-const LAST_PROFILE = "sammelband:export-profile";
+// Photo books and calendars each remember their own.
+const LAST_PROFILE = $derived(
+  kind === "calendar" ? "sammelband:export-profile:calendar" : "sammelband:export-profile",
+);
+const isCalendar = $derived(kind === "calendar");
+/** The profiles for this kind of album. */
+const usable = $derived(profiles.list.filter((x) => x.spec.kind === kind));
 let purpose = $state<ExportPurpose>("print");
 let profileId = $state<string | null>(null);
 let captions = $state(true);
@@ -59,10 +73,10 @@ const started = $derived(exports.get(startedId));
 
 /** Purposes with at least one profile switched on, in the order they are offered. */
 const purposes = $derived(
-  PURPOSE_CHOICES.map((p) => p.id).filter((p) => profiles.list.some((x) => x.spec.purpose === p)),
+  PURPOSE_CHOICES.map((p) => p.id).filter((p) => usable.some((x) => x.spec.purpose === p)),
 );
-const choices = $derived(profiles.list.filter((x) => x.spec.purpose === purpose));
-const profile = $derived(profiles.list.find((x) => x.id === profileId));
+const choices = $derived(usable.filter((x) => x.spec.purpose === purpose));
+const profile = $derived(usable.find((x) => x.id === profileId));
 
 $effect(() => {
   // A fresh dialog each time it opens.
@@ -72,7 +86,7 @@ $effect(() => {
 // Start with the last profile used, else the first of the first purpose; and
 // keep the choice valid when the admins switch profiles off.
 $effect(() => {
-  const list = profiles.list;
+  const list = usable;
   if (list.length === 0 || list.some((x) => x.id === profileId)) return;
   let last: string | null = null;
   try {
@@ -99,8 +113,8 @@ async function start() {
     post<AlbumExport>(`/albums/${albumId}/exports`, {
       profileId,
       captions,
-      // The QR code goes on the back: profiles without a cover have none.
-      albumLink: albumLink && profile?.spec.cover.mode !== "none",
+      // The QR code goes on the back: profiles without a cover have none, nor calendars.
+      albumLink: albumLink && !isCalendar && profile?.spec.cover.mode !== "none",
     }),
   );
   busy = false;
@@ -137,13 +151,19 @@ function preview(spec: (typeof profiles.list)[number]["spec"]) {
     <Dialog.Header>
       <Dialog.Title>{m.export_pdf()}</Dialog.Title>
       {#if !started}
-        <Dialog.Description>{m.export_description()}</Dialog.Description>
+        <Dialog.Description
+          >{isCalendar
+            ? m.export_description_calendar()
+            : m.export_description()}</Dialog.Description
+        >
       {/if}
     </Dialog.Header>
 
     {#if !started}
-      {#if profiles.loaded && profiles.list.length === 0}
-        <p class="text-sm text-muted-foreground">{m.export_no_profiles()}</p>
+      {#if profiles.loaded && usable.length === 0}
+        <p class="text-sm text-muted-foreground">
+          {isCalendar ? m.export_no_calendar_profiles() : m.export_no_profiles()}
+        </p>
       {:else}
         <div class="grid gap-5">
           <fieldset class="grid gap-2">
@@ -216,17 +236,19 @@ function preview(spec: (typeof profiles.list)[number]["spec"]) {
             <Switch id="export-captions" bind:checked={captions} />
           </div>
 
-          <div class="flex items-center justify-between gap-4">
-            <div class="grid gap-1">
-              <Label for="export-album-link">{m.export_album_link()}</Label>
-              <p class="text-xs text-muted-foreground">{m.export_album_link_hint()}</p>
+          {#if !isCalendar}
+            <div class="flex items-center justify-between gap-4">
+              <div class="grid gap-1">
+                <Label for="export-album-link">{m.export_album_link()}</Label>
+                <p class="text-xs text-muted-foreground">{m.export_album_link_hint()}</p>
+              </div>
+              <Switch
+                id="export-album-link"
+                bind:checked={albumLink}
+                disabled={profile?.spec.cover.mode === "none"}
+              />
             </div>
-            <Switch
-              id="export-album-link"
-              bind:checked={albumLink}
-              disabled={profile?.spec.cover.mode === "none"}
-            />
-          </div>
+          {/if}
         </div>
       {/if}
       <Dialog.Footer>

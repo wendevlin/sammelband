@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ExportWarning } from "@sammelband/shared";
 import PDFDocument from "pdfkit";
 import { imageDecoding } from "../../lib/semaphore";
+import { type CalendarLayoutInput, layoutCalendar } from "./calendar";
 import {
   type CoverSheet,
   type Geometry,
@@ -34,6 +35,8 @@ import { COLORS, FONT_FILES, type FontKey } from "./theme";
 // A separate cover is a second PDF of one sheet: back, spine, front.
 
 export type RenderInput = LayoutInput & {
+  /** A calendar: laid out by calendar.ts instead (`sections` are then not used). */
+  calendar?: Pick<CalendarLayoutInput, "settings" | "months">;
   /** Path of a photo's original, by photo id. */
   original: (photoId: string) => string;
   /** Videos, by photo id: drawn with a QR code to `url` (qr.ts). */
@@ -95,7 +98,9 @@ export async function renderAlbumPdf(
     g.height + 2 * g.bleed,
   ];
   const doc = newDocument(sheetSize, input.title);
-  const layout = layoutAlbum({ ...input, albumLink: Boolean(input.albumUrl) }, measurer(doc));
+  const layout = input.calendar
+    ? layoutCalendar({ ...input, ...input.calendar }, measurer(doc))
+    : layoutAlbum({ ...input, albumLink: Boolean(input.albumUrl) }, measurer(doc));
   if (layout.cover && !coverPath) throw new Error("The profile has a separate cover");
   const tmp = mkdtempSync(join(tmpdir(), "sammelband-pdf-"));
   try {
@@ -489,7 +494,7 @@ function drawLine(doc: Doc, x: number, y: number, line: Line, width: number, hal
       doc.text(span.text, left + span.x, top, { lineBreak: false, stroke: true, fill: false });
       doc.restore();
     }
-    doc.fillColor(span.link ? COLORS.primary : line.color);
+    doc.fillColor(span.color ?? (span.link ? COLORS.primary : line.color));
     doc.text(span.text, left + span.x, top, {
       lineBreak: false,
       ...(span.link && { link: span.link, underline: true }),
