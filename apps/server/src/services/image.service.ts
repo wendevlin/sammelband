@@ -1,5 +1,5 @@
 import { mkdirSync, rmSync } from "node:fs";
-import type { PhotoEdit } from "@sammelband/shared";
+import type { PhotoEdit, VideoTrim } from "@sammelband/shared";
 import type { Transaction } from "kysely";
 import { z } from "zod";
 import { config, SRCSET_WIDTHS } from "../config";
@@ -100,18 +100,30 @@ export async function photosWithImage(filter: {
   if (filter.albumId) q = q.where("p.album_id", "=", filter.albumId);
   if (filter.sectionId) q = q.where("p.section_id", "=", filter.sectionId);
   if (filter.ids) q = q.where("p.id", "in", filter.ids);
-  return (await q.execute()).map((p) => ({ ...p, edit: parseEdit(p.edit) }));
+  return (await q.execute()).map((p) => ({ ...p, edit: parseStored(p.edit, editSchema) }));
 }
 
-/** A stored edit (JSON), or null if there is none or it doesn't parse. */
-function parseEdit(json: string | null): PhotoEdit | null {
+/**
+ * A stored edit (JSON): a photo's turn and crop, or a video's trim. Null if
+ * there is none or it isn't of this kind.
+ */
+function parseStored<T>(json: string | null, schema: z.ZodType<T>): T | null {
   if (!json) return null;
   try {
-    return editSchema.parse(JSON.parse(json));
+    return schema.parse(JSON.parse(json));
   } catch {
     return null;
   }
 }
+
+/** A video trim being cut (see video.service.ts `trimVideo`). */
+const trimSchema: z.ZodType<VideoTrim> = z.object({
+  start_ms: z.number().int().min(0),
+  end_ms: z.number().int().min(0),
+});
+
+/** A photo's stored `edit` if it is a video trim being cut, else null. */
+export const parseTrim = (json: string | null) => parseStored(json, trimSchema);
 
 /** A valid edit: a quarter turn, then a crop inside the turned image. */
 export const editSchema = z
@@ -157,7 +169,7 @@ export async function sectionAlbum(sectionId: string): Promise<string> {
   return section.album_id;
 }
 
-async function getPhoto(id: string): Promise<Photo | null> {
+export async function getPhoto(id: string): Promise<Photo | null> {
   return (
     (await tdb().selectFrom("photos").selectAll().where("id", "=", id).executeTakeFirst()) ?? null
   );
@@ -439,11 +451,15 @@ export async function resetPhoto(photoId: string): Promise<PhotoWithImage> {
   return replaceImage(photo, photo.source_image_file_id, null, null);
 }
 
-async function replaceImage(
+/**
+ * Show `imageFileId` in the photo, made from `sourceId` by `edit` (both null:
+ * an original). Also for trimmed videos.
+ */
+export async function replaceImage(
   photo: Photo,
   imageFileId: string,
   sourceId: string | null,
-  edit: PhotoEdit | null,
+  edit: PhotoEdit | VideoTrim | null,
 ): Promise<PhotoWithImage> {
   const unused = await tdb()
     .transaction()
@@ -475,6 +491,76 @@ async function replaceImage(
   emitAlbumPatch(photo.album_id, { photos: updated ? [updated] : [] });
   emit({ topic: topics.photoPool(photo.album_id), kind: "updated", id: photo.id });
   return must(updated, "Photo");
+}
+
+/**
+ * A trimmed video is cut: the photos showing it let go of the original it was
+ * cut from, which is deleted unless another photo still shows it (the same
+ * upload in another album).
+ */
+export async function forgetOriginals(imageFileId: string): Promise<void> {
+  const unused = await tdb()
+    .transaction()
+    .execute(async (trx) => {
+      const photos = await trx
+        .selectFrom("photos")
+        .select("source_image_file_id")
+        .where("image_file_id", "=", imageFileId)
+        .execute();
+      await trx
+        .updateTable("photos")
+        .set({ source_image_file_id: null, edit: null })
+        .where("image_file_id", "=", imageFileId)
+        .execute();
+      return deleteUnused(
+        trx,
+        photos.flatMap((p) => (p.source_image_file_id ? [p.source_image_file_id] : [])),
+      );
+    });
+  await removeFiles(unused);
+}
+
+/** Delete the image files among `ids` that no photo uses (e.g. one stored for a change that failed). */
+export async function dropIfUnused(ids: string[]): Promise<void> {
+  const unused = await tdb()
+    .transaction()
+    .execute((trx) => deleteUnused(trx, ids));
+  await removeFiles(unused);
+}
+
+/**
+ * Cutting a trimmed video failed: its photos show their original again, and
+ * the failed file goes.
+ */
+export async function restoreOriginals(imageFileId: string): Promise<void> {
+  const { photos, unused } = await tdb()
+    .transaction()
+    .execute(async (trx) => {
+      const photos = await trx
+        .selectFrom("photos")
+        .select(["id", "album_id", "source_image_file_id"])
+        .where("image_file_id", "=", imageFileId)
+        .where("source_image_file_id", "is not", null)
+        .execute();
+      for (const p of photos) {
+        await trx
+          .updateTable("photos")
+          .set({
+            image_file_id: p.source_image_file_id ?? "",
+            source_image_file_id: null,
+            edit: null,
+          })
+          .where("id", "=", p.id)
+          .execute();
+      }
+      return { photos, unused: await deleteUnused(trx, [imageFileId]) };
+    });
+  await removeFiles(unused);
+  for (const albumId of new Set(photos.map((p) => p.album_id))) {
+    await albumChanged(albumId);
+    const ids = photos.filter((p) => p.album_id === albumId).map((p) => p.id);
+    emitAlbumPatch(albumId, { photos: await photosWithImage({ ids }) });
+  }
 }
 
 export async function deletePhoto(photoId: string): Promise<void> {

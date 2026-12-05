@@ -86,6 +86,20 @@ export const photoRoutes = new Hono<AuthEnv>()
     async (c) =>
       c.json(await videoService.setPoster(c.req.param("photoId"), c.req.valid("json").ms)),
   )
+  // Keep only a part of a video, in ms; the rest is deleted for good once it is cut.
+  .post(
+    "/:photoId/trim",
+    validate(
+      "json",
+      z
+        .object({ start_ms: z.number().min(0), end_ms: z.number().min(0) })
+        .refine((t) => t.end_ms > t.start_ms, { message: "end_ms must be after start_ms" }),
+    ),
+    async (c) => {
+      const { start_ms, end_ms } = c.req.valid("json");
+      return c.json(await videoService.trimVideo(c.req.param("photoId"), start_ms, end_ms));
+    },
+  )
   .post(
     "/:photoId/move",
     validate("json", z.object({ sectionId: z.string(), beforeId: z.string().nullable() })),

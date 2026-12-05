@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,6 +12,7 @@ import {
   videosDir,
 } from "../src/lib/storage-paths";
 import { currentTenantId, runInTenant } from "../src/lib/tenant-context";
+import * as videoLib from "../src/lib/video";
 import { probe } from "../src/lib/video";
 import * as albumService from "../src/services/album.service";
 import * as exportService from "../src/services/export.service";
@@ -391,6 +392,211 @@ describe("videos", () => {
       await videoService.videosIdle();
       expect(videoFiles()).toEqual([]);
       expect(await used()).toBe(0);
+    }),
+  );
+
+  test(
+    "trimming replaces a video with the part kept, and deletes the rest",
+    inTenant(async () => {
+      const { user, album: created, section } = await album();
+      const { photo, imageFile: original } = await videoService.uploadVideo(
+        streamOf(await testVideo({ seconds: 4, hue: 60 })),
+        section.id,
+        user.id,
+      );
+      await videoService.videosIdle();
+      const source = await fileRow(original.id);
+      const shown = () =>
+        imageService.photosWithImage({ ids: [photo.id] }).then(([p]) => {
+          if (!p) throw new Error("missing photo");
+          return p;
+        });
+
+      const trimmed = await videoService.trimVideo(photo.id, 1000, 3000);
+      // At once: the poster of the part kept, while the video is cut.
+      expect(trimmed).toMatchObject({ kind: "video", video_status: "processing", edit: null });
+      expect(trimmed.image_file_id).not.toBe(original.id);
+      expect(Number(trimmed.duration_ms)).toBe(2000);
+      // The original's poster (at 1 s) is in the part kept: the same frame.
+      expect(Number(trimmed.poster_ms)).toBe(0);
+
+      await videoService.videosIdle();
+      const cut = await shown();
+      expect(cut).toMatchObject({ video_status: "ready", source_filename: null });
+      const info = await probe(videoPath(cut.video_filename ?? ""));
+      expect(info?.durationMs).toBeGreaterThan(1900);
+      expect(info?.durationMs).toBeLessThan(2150);
+      expect(info).toMatchObject({ codec: "h264", audio: "aac" });
+      // The original is gone: only the part kept is stored and counted.
+      expect(
+        await db.selectFrom("image_files").select("id").where("id", "=", original.id).execute(),
+      ).toEqual([]);
+      expect(existsSync(originalPath(source.filename))).toBe(false);
+      expect(videoFiles()).toEqual([cut.video_filename ?? ""]);
+      const cutRow = await fileRow(cut.image_file_id);
+      expect(Number(cutRow.file_size)).toBe(
+        Bun.file(videoPath(cutRow.video_filename ?? "")).size +
+          Bun.file(originalPath(cutRow.filename)).size,
+      );
+      expect(await used()).toBe(Number(cutRow.file_size));
+      expect((await albumService.getAlbum(created.id))?.cover_filename).toBe(cut.filename);
+
+      // All of it: nothing to do.
+      const all = await videoService.trimVideo(photo.id, 0, Number(cutRow.duration_ms));
+      expect(all.image_file_id).toBe(cut.image_file_id);
+
+      // Trimming again cuts the trimmed video.
+      await videoService.trimVideo(photo.id, 500, 1500);
+      await videoService.videosIdle();
+      const again = await shown();
+      expect(Number(again.duration_ms)).toBe(1000);
+      expect(videoFiles()).toEqual([again.video_filename ?? ""]);
+
+      await expect(videoService.trimVideo(photo.id, 100, 300)).rejects.toThrow(
+        "at least half a second",
+      );
+      const { photo: still } = await imageService.uploadPhoto(png(), section.id, user.id);
+      await expect(videoService.trimVideo(still.id, 0, 500)).rejects.toThrow("not a video");
+    }),
+  );
+
+  test(
+    "the same video in another album keeps its whole length",
+    inTenant(async () => {
+      const first = await album("One");
+      const second = await album("Two");
+      const bytes = await testVideo({ seconds: 3, hue: 150 });
+      const { photo: a, imageFile } = await videoService.uploadVideo(
+        streamOf(bytes),
+        first.section.id,
+        first.user.id,
+      );
+      const { photo: b } = await videoService.uploadVideo(
+        streamOf(bytes),
+        second.section.id,
+        second.user.id,
+      );
+      await videoService.videosIdle();
+      await videoService.trimVideo(a.id, 0, 1000);
+      await videoService.videosIdle();
+      const [trimmed, whole] = await imageService
+        .photosWithImage({ ids: [a.id, b.id] })
+        .then((rows) => [rows.find((p) => p.id === a.id), rows.find((p) => p.id === b.id)]);
+      expect(Number(trimmed?.duration_ms)).toBe(1000);
+      expect(whole?.image_file_id).toBe(imageFile.id);
+      expect(videoFiles().sort()).toEqual(
+        [trimmed?.video_filename ?? "", whole?.video_filename ?? ""].sort(),
+      );
+    }),
+  );
+
+  test(
+    "a full Sammelband can still trim, since trimming frees space",
+    inTenant(async () => {
+      const { user, section } = await album();
+      const { photo } = await videoService.uploadVideo(
+        streamOf(await testVideo({ seconds: 4, hue: 30 })),
+        section.id,
+        user.id,
+      );
+      await videoService.videosIdle();
+      const full = await used();
+      await db
+        .updateTable("tenants")
+        .set({ quota_bytes: full })
+        .where("id", "=", currentTenantId())
+        .execute();
+      await videoService.trimVideo(photo.id, 0, 1000);
+      await videoService.videosIdle();
+      const [cut] = await imageService.photosWithImage({ ids: [photo.id] });
+      expect(cut?.video_status).toBe("ready");
+      expect(await used()).toBeLessThan(full);
+    }),
+  );
+
+  test(
+    "two photos of one video trimmed alike: each gets its own, the original goes",
+    inTenant(async () => {
+      const first = await album("One");
+      const second = await album("Two");
+      const bytes = await testVideo({ seconds: 3, hue: 270 });
+      const { photo: a, imageFile } = await videoService.uploadVideo(
+        streamOf(bytes),
+        first.section.id,
+        first.user.id,
+      );
+      const { photo: b } = await videoService.uploadVideo(
+        streamOf(bytes),
+        second.section.id,
+        second.user.id,
+      );
+      await videoService.videosIdle();
+      await videoService.trimVideo(a.id, 500, 2000);
+      await videoService.videosIdle();
+      await videoService.trimVideo(b.id, 500, 2000);
+      await videoService.videosIdle();
+      const rows = await imageService.photosWithImage({ ids: [a.id, b.id] });
+      for (const p of rows) {
+        expect(p).toMatchObject({ video_status: "ready", source_filename: null, edit: null });
+      }
+      expect(
+        await db.selectFrom("image_files").select("id").where("id", "=", imageFile.id).execute(),
+      ).toEqual([]);
+      expect(videoFiles().length).toBe(2);
+    }),
+  );
+
+  test(
+    "if cutting fails, the photo shows its original again",
+    inTenant(async () => {
+      const { user, section } = await album();
+      const { photo, imageFile } = await videoService.uploadVideo(
+        streamOf(await testVideo({ seconds: 3, hue: 210 })),
+        section.id,
+        user.id,
+      );
+      await videoService.videosIdle();
+      const before = await used();
+      const failing = spyOn(videoLib, "trim").mockImplementation(async () => {
+        throw new Error("ffmpeg broke");
+      });
+      const quiet = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        await videoService.trimVideo(photo.id, 500, 2000);
+        await videoService.videosIdle();
+      } finally {
+        failing.mockRestore();
+        quiet.mockRestore();
+      }
+      const [back] = await imageService.photosWithImage({ ids: [photo.id] });
+      expect(back).toMatchObject({ image_file_id: imageFile.id, video_status: "ready" });
+      expect(await used()).toBe(before);
+      expect(
+        await db.selectFrom("image_files").select("id").where("kind", "=", "video").execute(),
+      ).toEqual([{ id: imageFile.id }]);
+    }),
+  );
+
+  test(
+    "a trim deleted while it is cut leaves nothing behind",
+    inTenant(async () => {
+      const { user, section } = await album();
+      const { photo, imageFile } = await videoService.uploadVideo(
+        streamOf(await testVideo({ seconds: 3, hue: 90 })),
+        section.id,
+        user.id,
+      );
+      await expect(videoService.trimVideo(photo.id, 0, 1000)).rejects.toThrow(
+        "still being prepared",
+      );
+      await videoService.videosIdle();
+      const source = await fileRow(imageFile.id);
+      await videoService.trimVideo(photo.id, 500, 2000);
+      await imageService.deletePhoto(photo.id);
+      await videoService.videosIdle();
+      expect(videoFiles()).toEqual([]);
+      expect(await used()).toBe(0);
+      expect(source.video_filename).not.toBeNull();
     }),
   );
 
